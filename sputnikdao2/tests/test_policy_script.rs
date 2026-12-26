@@ -27,6 +27,7 @@ function policy(proposal) {
 struct Dao {
     ctx: TestContext,
     contract: Contract,
+    proposer: AccountId,
 }
 
 fn account(name: &str) -> AccountId {
@@ -53,7 +54,48 @@ impl Dao {
             VersionedPolicy::Default(members.iter().map(to_sdk).collect()),
         )
         .await?;
-        Ok(Self { ctx, contract })
+        let proposer = contract.0.clone();
+        Ok(Self {
+            ctx,
+            contract,
+            proposer,
+        })
+    }
+
+    /// The same DAO, but created by a factory, which is needed for upgrades with proposals
+    async fn from_factory() -> testresult::TestResult<(Self, Contract)> {
+        let (ctx, factory) = setup_factory().await?;
+        let members = ["key", "identity", "recovery"].map(account);
+        for member in &members {
+            ctx.sandbox
+                .create_account(member.clone())
+                .initial_balance(NearToken::from_near(20))
+                .send()
+                .await?;
+            wait_for_account(&ctx.sandbox_network, member).await;
+        }
+        let args = json!({
+            "config": {"name": "test", "purpose": "to test", "metadata": ""},
+            "policy": members,
+        });
+        factory
+            .call_function(
+                "create",
+                json!({"name": "dao", "args": STANDARD.encode(args.to_string())}),
+            )
+            .transaction()
+            .deposit(NearToken::from_near(10))
+            .max_gas()
+            .with_signer(ctx.root.clone(), ctx.signer.clone())
+            .send_to(&ctx.sandbox_network)
+            .await?
+            .into_result()?;
+        let dao = Self {
+            contract: Contract(format!("dao.{}", factory.0).parse()?),
+            proposer: account("key"),
+            ctx,
+        };
+        Ok((dao, factory))
     }
 
     async fn call(&self, who: &AccountId, method: &str, args: Value) -> Result<u64, String> {
@@ -91,9 +133,11 @@ impl Dao {
             description: "test".to_string(),
             kind,
         };
-        Ok(add_proposal(&self.ctx, &self.contract, proposal)
-            .await
-            .json()?)
+        Ok(
+            add_proposal_as(&self.ctx, &self.contract, &self.proposer, proposal)
+                .await
+                .json()?,
+        )
     }
 
     async fn act(&self, who: &str, id: u64, action: &str) -> Result<u64, String> {
@@ -455,5 +499,70 @@ async fn test_upgrade_to_contract_without_scripts() -> TestResult {
     dao.approve(&["identity"], one_vote).await?;
     assert_eq!(dao.status(one_vote).await?, "Approved");
     assert_eq!(dao.shop_balance().await?, 70);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_upgrade_with_proposal() -> TestResult {
+    let (dao, factory) = Dao::from_factory().await?;
+    dao.set_first_script(SCRIPT, json!([])).await?;
+    let hash: Value = factory
+        .call_function_raw("store", dao_without_scripts_wasm_bytes().to_vec())
+        .transaction()
+        .max_gas()
+        .deposit(NearToken::from_near(50))
+        .with_signer(factory.0.clone(), dao.ctx.signer.clone())
+        .send_to(&dao.ctx.sandbox_network)
+        .await?
+        .json()?;
+    let update_from_factory = || async {
+        factory
+            .call_function(
+                "update",
+                json!({"account_id": dao.contract.0, "code_hash": hash}),
+            )
+            .transaction()
+            .max_gas()
+            .with_signer(factory.0.clone(), dao.ctx.signer.clone())
+            .send_to(&dao.ctx.sandbox_network)
+            .await
+            .map_err(|e| format!("{e:?}"))?
+            .into_result()
+            .map_err(|e| format!("{e:?}"))
+    };
+    let refused = "ERR_NO_AUTO_UPDATE_WITH_POLICY_SCRIPT";
+    assert_error(update_from_factory().await, refused);
+
+    // The DAO can upgrade also when it does not want updates that it has not asked for
+    let info = json!({"factory_id": factory.0, "auto_update": false});
+    let no_auto_update = dao
+        .propose(json!({"FactoryInfoUpdate": {"factory_info": info}}))
+        .await?;
+    let upgrade = dao.propose(json!({"UpgradeSelf": {"hash": hash}})).await?;
+    for id in [no_auto_update, upgrade] {
+        dao.approve(&["key", "identity"], id).await?;
+        assert_eq!(dao.status(id).await?, "InProgress");
+    }
+    // Enough votes, but it still has to wait
+    assert_error(update_from_factory().await, refused);
+    assert_error(
+        dao.act("key", upgrade, "Finalize").await,
+        "ERR_PROPOSAL_NOT",
+    );
+    wait().await;
+    dao.act("key", no_auto_update, "Finalize").await?;
+    assert_error(update_from_factory().await, "ERR_MUST_BE_SELF_OR_FACTORY");
+    let script: Value = dao.view("get_policy_script", json!({})).await?;
+    assert_eq!(script["script"], SCRIPT);
+
+    dao.act("key", upgrade, "Finalize").await?;
+    assert_eq!(dao.status(upgrade).await?, "Approved");
+    let script = dao
+        .call(&account("key"), "get_policy_script", json!({}))
+        .await;
+    assert_error(script, "MethodNotFound");
+    // It did not become a new proposal, as an update that the DAO has not asked for would
+    let last: u64 = dao.view("get_last_proposal_id", json!({})).await?;
+    assert_eq!(last, upgrade + 1);
     Ok(())
 }

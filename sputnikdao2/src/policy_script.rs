@@ -17,7 +17,10 @@ use crate::*;
 
 const SCRIPT_KEY: &[u8] = b"POLICY_SCRIPT";
 const PASSED_KEY: &[u8] = b"POLICY_SCRIPT_PASSED";
+const APPROVED_UPGRADE_KEY: &[u8] = b"POLICY_SCRIPT_APPROVED_UPGRADE";
 const NS: u64 = 1_000_000_000;
+/// The factory answers within a few blocks. If that fails, there has to be a new proposal.
+const APPROVED_UPGRADE_PERIOD: u64 = 60 * 60 * NS;
 const DEFAULT_CHANGE_DELAY_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 #[derive(Clone)]
@@ -53,6 +56,28 @@ pub(crate) fn read_policy_script() -> Option<PolicyScript> {
             VersionedPolicyScript::try_from_slice(&data).expect("ERR_POLICY_SCRIPT_STATE");
         script
     })
+}
+
+/// Remember the code that an approved proposal upgrades to. It comes from the factory, and `update`
+/// could otherwise not tell it from code that the factory sends without the DAO having asked.
+pub(crate) fn approve_upgrade(code_hash: CryptoHash) {
+    let data = near_sdk::borsh::to_vec(&(code_hash, env::block_timestamp())).unwrap();
+    env::storage_write(APPROVED_UPGRADE_KEY, &data);
+}
+
+/// Hash of the code that the DAO is waiting for, if this is a call from the factory it asked.
+pub(crate) fn approved_upgrade() -> Option<CryptoHash> {
+    let data = env::storage_read(APPROVED_UPGRADE_KEY)?;
+    let (code_hash, approved): (CryptoHash, u64) =
+        BorshDeserialize::try_from_slice(&data).expect("ERR_POLICY_SCRIPT_STATE");
+    (env::predecessor_account_id() == crate::upgrade::get_default_factory_id()
+        && env::block_timestamp() <= approved.saturating_add(APPROVED_UPGRADE_PERIOD))
+    .then_some(code_hash)
+}
+
+/// An approval is only good for one upgrade.
+pub(crate) fn clear_approved_upgrade() {
+    env::storage_remove(APPROVED_UPGRADE_KEY);
 }
 
 fn passed_key(proposal_id: u64) -> Vec<u8> {
@@ -381,6 +406,33 @@ mod tests {
         assert!(!only_changes_script(&call(accounts(0), &[])));
         let other = call(accounts(1), &["set_policy_script"]);
         assert!(!only_changes_script(&other) && !changes_rules(&other));
+    }
+
+    #[test]
+    fn test_approved_upgrade() {
+        let call = |caller: &str, seconds: u64| {
+            testing_env!(
+                VMContextBuilder::new()
+                    .current_account_id("dao.factory.near".parse().unwrap())
+                    .predecessor_account_id(caller.parse().unwrap())
+                    .block_timestamp(seconds * NS)
+                    .build()
+            );
+        };
+        call("member.near", 100);
+        assert_eq!(approved_upgrade(), None);
+        approve_upgrade([1; 32]);
+        assert_eq!(approved_upgrade(), None);
+        call("factory.near", 101);
+        assert_eq!(approved_upgrade(), Some([1; 32]));
+        call("factory.near", 100 + 60 * 60 + 1);
+        assert_eq!(approved_upgrade(), None);
+
+        // Only the latest one, and only once
+        approve_upgrade([2; 32]);
+        assert_eq!(approved_upgrade(), Some([2; 32]));
+        clear_approved_upgrade();
+        assert_eq!(approved_upgrade(), None);
     }
 
     #[test]
