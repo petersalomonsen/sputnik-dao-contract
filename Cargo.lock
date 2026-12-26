@@ -3199,7 +3199,7 @@ dependencies = [
 [[package]]
 name = "quickjs-rust-near"
 version = "0.1.0"
-source = "git+https://github.com/petersalomonsen/quickjs-rust-near?rev=f79d0dde50a9c0fb2c5f64ce5917d3ed732a9516#f79d0dde50a9c0fb2c5f64ce5917d3ed732a9516"
+source = "git+https://github.com/petersalomonsen/quickjs-rust-near?rev=f23b048eb1a6993f572634d7ff3411008a66ac58#f23b048eb1a6993f572634d7ff3411008a66ac58"
 dependencies = [
  "ed25519-dalek 2.2.0",
  "hex",
@@ -3211,7 +3211,7 @@ dependencies = [
 [[package]]
 name = "quickjs-rust-near-testenv"
 version = "0.1.0"
-source = "git+https://github.com/petersalomonsen/quickjs-rust-near?rev=f79d0dde50a9c0fb2c5f64ce5917d3ed732a9516#f79d0dde50a9c0fb2c5f64ce5917d3ed732a9516"
+source = "git+https://github.com/petersalomonsen/quickjs-rust-near?rev=f23b048eb1a6993f572634d7ff3411008a66ac58#f23b048eb1a6993f572634d7ff3411008a66ac58"
 dependencies = [
  "ed25519-dalek 1.0.1",
  "lazy_static",
