@@ -114,6 +114,24 @@ pub struct TestContext {
     pub root: AccountId,
 }
 
+/// The sandbox answers before a new account is in a final block, which is where near-api looks up
+/// the nonce of a transaction. Without waiting, using the account right away can fail.
+pub async fn wait_for_account(network: &near_api::NetworkConfig, account_id: &AccountId) {
+    for _ in 0..100 {
+        if near_api::Account(account_id.clone())
+            .view()
+            .at(near_api::types::Reference::Final)
+            .fetch_from(network)
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("{account_id} was not created in time");
+}
+
 pub async fn setup_factory() -> Result<(TestContext, Contract), Box<dyn std::error::Error>> {
     let sandbox = near_sandbox::Sandbox::start_sandbox_with_version("2.15.3").await?;
     let sandbox_network =
@@ -124,6 +142,7 @@ pub async fn setup_factory() -> Result<(TestContext, Contract), Box<dyn std::err
         .initial_balance(NearToken::from_near(300))
         .send()
         .await?;
+    wait_for_account(&sandbox_network, &factory_account()).await;
 
     let signer = Signer::from_secret_key(DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY.parse()?)?;
 
@@ -202,6 +221,7 @@ pub async fn setup_dao_with_params(
         .initial_balance(NearToken::from_near(200))
         .send()
         .await?;
+    wait_for_account(&sandbox_network, &dao_account_id).await;
 
     let config = Config {
         name: "test".to_string(),
@@ -242,6 +262,7 @@ pub async fn setup_test_token(ctx: &TestContext) -> testresult::TestResult<Contr
         .initial_balance(NearToken::from_near(200))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &test_token_account_id).await;
 
     near_api::Contract::deploy(test_token_account_id.clone())
         .use_code(test_token_wasm_bytes().to_vec())
@@ -266,6 +287,7 @@ pub async fn setup_staking(
         .initial_balance(NearToken::from_near(100))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &staking_account_id).await;
 
     near_api::Contract::deploy(staking_account_id.clone())
         .use_code(staking_wasm_bytes().to_vec())
@@ -439,6 +461,7 @@ pub async fn create_named_account(
         .initial_balance(NearToken::from_near(near_balance as u128))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &account_id).await;
     Ok(account_id)
 }
 
@@ -668,6 +691,7 @@ pub async fn deploy_dao_no_init() -> testresult::TestResult<(TestContext, Contra
         .initial_balance(NearToken::from_near(200))
         .send()
         .await?;
+    wait_for_account(&sandbox_network, &dao_account_id).await;
 
     near_api::Contract::deploy(dao_account_id.clone())
         .use_code(dao_wasm_bytes().to_vec())

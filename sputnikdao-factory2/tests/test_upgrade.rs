@@ -6,6 +6,9 @@ use near_sdk::json_types::Base58CryptoHash;
 use near_sdk::serde_json::{Value, json};
 use std::sync::OnceLock;
 
+mod utils;
+use utils::wait_for_account;
+
 static FACTORY_WASM: OnceLock<Vec<u8>> = OnceLock::new();
 static DAO_WASM: OnceLock<Vec<u8>> = OnceLock::new();
 
@@ -47,6 +50,7 @@ async fn test_upgrade() -> testresult::TestResult {
         .initial_balance(NearToken::from_near(50))
         .send()
         .await?;
+    wait_for_account(&sandbox_network, &user_account_id).await;
 
     sandbox
         .import_account(
@@ -56,6 +60,7 @@ async fn test_upgrade() -> testresult::TestResult {
         .initial_balance(NearToken::from_near(150))
         .send()
         .await?;
+    wait_for_account(&sandbox_network, &sputnikdao_factory_contract.0).await;
 
     let default_code_hash: Base58CryptoHash = sputnikdao_factory_contract
         .call_function("get_default_code_hash", ())

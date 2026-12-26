@@ -13,6 +13,8 @@ permissions:
 jobs:
   tests:
     strategy:
+      # See the results of both, also when one fails
+      fail-fast: false
       matrix:
         platform: [ubuntu-latest]
         # The contract as it is by default, and with policies written in JavaScript

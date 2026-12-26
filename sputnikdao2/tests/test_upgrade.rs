@@ -130,6 +130,7 @@ async fn test_upgrade_other() -> testresult::TestResult {
         .initial_balance(NearToken::from_near(2000))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &ref_account).await;
 
     near_api::Contract::deploy(ref_account.clone())
         .use_code(OTHER_WASM_BYTES.to_vec())
