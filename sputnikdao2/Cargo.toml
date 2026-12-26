@@ -16,7 +16,7 @@ hex = "0.4.3"
 
 # Only for the contract itself, not when cargo near builds for the host to generate the ABI
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-quickjs-rust-near = { path = "../../quickjs-rust-near", features = ["library"], optional = true }
+quickjs-rust-near = { git = "https://github.com/petersalomonsen/quickjs-rust-near", rev = "f79d0dde50a9c0fb2c5f64ce5917d3ed732a9516", features = ["library", "prebuilt"], optional = true }
 
 [features]
 # A policy written in JavaScript, on top of the votes

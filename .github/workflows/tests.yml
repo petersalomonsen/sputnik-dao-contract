@@ -10,6 +10,8 @@ jobs:
     strategy:
       matrix:
         platform: [ubuntu-latest]
+        # The contract as it is by default, and with policies written in JavaScript
+        features: ["", "--features sputnikdao2/policy-script"]
     runs-on: ${{ matrix.platform }}
     steps:
       - name: Checkout repository
@@ -22,4 +24,4 @@ jobs:
       - name: Install cargo-near CLI
         run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/near/cargo-near/releases/latest/download/cargo-near-installer.sh | sh
       - name: Run Cargo tests
-        run: cargo test --workspace -- --nocapture
+        run: cargo test --workspace ${{ matrix.features }} -- --nocapture
