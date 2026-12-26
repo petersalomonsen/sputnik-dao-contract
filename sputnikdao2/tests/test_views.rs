@@ -66,7 +66,7 @@ async fn test_view_get_policy() -> testresult::TestResult {
     let council_role = policy.roles.iter().find(|r| r.name == "council").unwrap();
     assert_eq!(
         council_role.kind,
-        RoleKind::Group(vec![ctx.root.clone()].into_iter().collect())
+        RoleKind::Group([ctx.root.clone()].iter().map(to_sdk).collect())
     );
 
     // Default vote policy: RoleWeight, quorum=0, threshold=1/2
@@ -329,7 +329,7 @@ async fn test_view_proposal_methods() -> testresult::TestResult {
         .fetch_from(&ctx.sandbox_network)
         .await?
         .data;
-    assert_eq!(proposal.proposal.proposer, alice);
+    assert_eq!(proposal.proposal.proposer, to_sdk(&alice));
     assert_eq!(proposal.proposal.description, "rename the dao");
     assert_eq!(proposal.proposal.status, ProposalStatus::InProgress);
     assert!(proposal.proposal.vote_counts.is_empty());
@@ -350,7 +350,7 @@ async fn test_view_proposal_methods() -> testresult::TestResult {
         .await?
         .data;
     assert_eq!(proposals.len(), 1);
-    assert_eq!(proposals[0].proposal.proposer, alice);
+    assert_eq!(proposals[0].proposal.proposer, to_sdk(&alice));
 
     let result = dao
         .call_function("get_proposal", json!({"id": 10}))

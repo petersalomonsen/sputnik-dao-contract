@@ -1,10 +1,7 @@
 use near_api::{AccountId, NearToken, RPCEndpoint};
 use near_sandbox::config::{DEFAULT_GENESIS_ACCOUNT, DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY};
+use near_sdk::base64::{Engine as _, engine::general_purpose};
 use near_sdk::serde_json::{Value, json};
-use near_sdk::{
-    AccountIdRef,
-    base64::{Engine as _, engine::general_purpose},
-};
 use std::sync::OnceLock;
 
 static FACTORY_WASM: OnceLock<Vec<u8>> = OnceLock::new();
@@ -33,12 +30,10 @@ fn dao_wasm_bytes() -> &'static [u8] {
 
 #[tokio::test]
 async fn test_factory() -> testresult::TestResult {
-    const SPUTNIKDAO_FACTORY_CONTRACT_ACCOUNT: &AccountIdRef =
-        AccountIdRef::new_or_panic("sputnik-dao.near");
-    let sputnikdao_factory_contract =
-        near_api::Contract(SPUTNIKDAO_FACTORY_CONTRACT_ACCOUNT.to_owned());
+    let factory_account: AccountId = "sputnik-dao.near".parse()?;
+    let sputnikdao_factory_contract = near_api::Contract(factory_account.clone());
 
-    let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
+    let sandbox = near_sandbox::Sandbox::start_sandbox_with_version("2.15.3").await?;
     let sandbox_network =
         near_api::NetworkConfig::from_rpc_url("sandbox", sandbox.rpc_addr.parse()?);
     let signer = near_api::Signer::from_secret_key(DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY.parse()?)?;
@@ -157,7 +152,7 @@ async fn test_factory() -> testresult::TestResult {
         .await?
         .into_result()?;
 
-    let dao_account_id: AccountId = SPUTNIKDAO_FACTORY_CONTRACT_ACCOUNT.sub_account(dao_name)?;
+    let dao_account_id: AccountId = format!("{dao_name}.{factory_account}").parse()?;
 
     let get_config_result: Value = near_api::Contract(dao_account_id)
         .call_function("get_config", ())

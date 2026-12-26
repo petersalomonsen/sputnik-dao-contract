@@ -1,6 +1,5 @@
 use near_api::{AccountId, Contract, NearToken, RPCEndpoint};
 use near_sandbox::config::{DEFAULT_GENESIS_ACCOUNT, DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY};
-use near_sdk::AccountIdRef;
 use near_sdk::base64::{Engine as _, engine::general_purpose};
 use near_sdk::env::sha256_array;
 use near_sdk::json_types::Base58CryptoHash;
@@ -33,13 +32,11 @@ fn dao_wasm_bytes() -> &'static [u8] {
 
 #[tokio::test]
 async fn test_upgrade() -> testresult::TestResult {
-    const SPUTNIKDAO_FACTORY_CONTRACT_ACCOUNT: &AccountIdRef =
-        AccountIdRef::new_or_panic("sputnik-dao.near");
+    let factory_account: AccountId = "sputnik-dao.near".parse()?;
     // Import the mainnet sputnik-dao.near factory contract
-    let sputnikdao_factory_contract =
-        near_api::Contract(SPUTNIKDAO_FACTORY_CONTRACT_ACCOUNT.to_owned());
+    let sputnikdao_factory_contract = near_api::Contract(factory_account.clone());
 
-    let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
+    let sandbox = near_sandbox::Sandbox::start_sandbox_with_version("2.15.3").await?;
     let sandbox_network =
         near_api::NetworkConfig::from_rpc_url("sandbox", sandbox.rpc_addr.parse()?);
     let signer = near_api::Signer::from_secret_key(DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY.parse()?)?;
@@ -182,8 +179,7 @@ async fn test_upgrade() -> testresult::TestResult {
         .await?
         .into_result()?;
 
-    let dao_account_id: AccountId =
-        format!("{}.{}", dao_name, SPUTNIKDAO_FACTORY_CONTRACT_ACCOUNT).parse()?;
+    let dao_account_id: AccountId = format!("{}.{}", dao_name, factory_account).parse()?;
     let dao_contract = near_api::Contract(dao_account_id);
 
     // Verify the DAO configuration

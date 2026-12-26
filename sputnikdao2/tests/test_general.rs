@@ -16,7 +16,7 @@ use sputnikdao2::{
     ProposalStatus, RoleKind, RolePermission, VersionedPolicy, VotePolicy, default_policy,
 };
 
-fn user(id: u32) -> near_sdk::AccountId {
+fn user(id: u32) -> AccountId {
     format!("user{}.{}", id, DEFAULT_GENESIS_ACCOUNT)
         .parse()
         .unwrap()
@@ -31,7 +31,7 @@ async fn test_large_policy() -> testresult::TestResult {
         purpose: "to test".to_string(),
         metadata: vec![].into(),
     };
-    let mut policy = default_policy(vec![ctx.root.clone()]);
+    let mut policy = default_policy(vec![to_sdk(&ctx.root)]);
     const NO_OF_COUNCILS: u32 = 10;
     const USERS_PER_COUNCIL: u32 = 100;
     for council_no in 0..NO_OF_COUNCILS {
@@ -39,7 +39,7 @@ async fn test_large_policy() -> testresult::TestResult {
         let user_id_start = council_no * USERS_PER_COUNCIL;
         let user_id_end = user_id_start + USERS_PER_COUNCIL;
         for user_id in user_id_start..user_id_end {
-            council.push(user(user_id));
+            council.push(to_sdk(&user(user_id)));
         }
 
         let role = RolePermission {
@@ -119,15 +119,16 @@ async fn test_multi_council() -> testresult::TestResult {
             },
             RolePermission {
                 name: "council".to_string(),
-                kind: RoleKind::Group(vec![user(1), user(2)].into_iter().collect()),
+                kind: RoleKind::Group([user(1), user(2)].iter().map(to_sdk).collect()),
                 permissions: vec!["*:*".to_string()].into_iter().collect(),
                 vote_policy: HashMap::default(),
             },
             RolePermission {
                 name: "community".to_string(),
                 kind: RoleKind::Group(
-                    vec![user(1), user(3), user(4).clone()]
-                        .into_iter()
+                    [user(1), user(3), user(4).clone()]
+                        .iter()
+                        .map(to_sdk)
                         .collect(),
                 ),
                 permissions: vec!["*:*".to_string()].into_iter().collect(),
@@ -164,7 +165,7 @@ async fn test_multi_council() -> testresult::TestResult {
         new_policy
     );
 
-    add_transfer_proposal(&ctx, &dao, base_token(), user(1), 1_000_000, None)
+    add_transfer_proposal(&ctx, &dao, base_token(), to_sdk(&user(1)), 1_000_000, None)
         .await
         .into_result()?;
 
@@ -531,7 +532,7 @@ async fn test_create_dao_and_use_token() -> testresult::TestResult {
             .is_empty()
     );
 
-    add_member_proposal(&ctx, &dao, user(2))
+    add_member_proposal(&ctx, &dao, to_sdk(&user(2)))
         .await
         .into_result()?;
     assert_eq!(
@@ -598,7 +599,7 @@ async fn test_create_dao_and_use_token() -> testresult::TestResult {
     );
 
     // Add 3rd member.
-    add_member_proposal(&ctx, &dao, user(3))
+    add_member_proposal(&ctx, &dao, to_sdk(&user(3)))
         .await
         .into_result()?;
 
@@ -614,8 +615,9 @@ async fn test_create_dao_and_use_token() -> testresult::TestResult {
     assert_eq!(
         policy.roles[1].kind,
         RoleKind::Group(
-            vec![ctx.root.clone(), user(2), user(3)]
-                .into_iter()
+            [ctx.root.clone(), user(2), user(3)]
+                .iter()
+                .map(to_sdk)
                 .collect()
         )
     );
@@ -626,7 +628,7 @@ async fn test_create_dao_and_use_token() -> testresult::TestResult {
         ProposalInput {
             description: "test".to_string(),
             kind: ProposalKind::SetStakingContract {
-                staking_id: staking.0.clone(),
+                staking_id: to_sdk(&staking.0),
             },
         },
     )
@@ -791,7 +793,10 @@ async fn test_create_dao_and_use_token() -> testresult::TestResult {
         .data;
     assert_eq!(
         user_info.delegated_amounts,
-        vec![(user(2), NearToken::from_near(4).as_yoctonear().into())]
+        vec![(
+            to_sdk(&user(2)),
+            NearToken::from_near(4).as_yoctonear().into()
+        )]
     );
 
     assert_eq!(
@@ -822,7 +827,7 @@ async fn test_failures() -> testresult::TestResult {
         &ctx,
         &dao,
         base_token(),
-        user(1),
+        to_sdk(&user(1)),
         1_000_000,
         Some("some".to_string()),
     )
@@ -855,7 +860,7 @@ async fn test_payment_failures() -> testresult::TestResult {
 
     // Add user1
 
-    add_member_proposal(&ctx, &dao, user1.clone())
+    add_member_proposal(&ctx, &dao, to_sdk(&user1))
         .await
         .into_result()?;
 
@@ -888,8 +893,8 @@ async fn test_payment_failures() -> testresult::TestResult {
     add_transfer_proposal(
         &ctx,
         &dao,
-        Some(test_token.0.clone()),
-        user1.clone(),
+        Some(to_sdk(&test_token.0)),
+        to_sdk(&user1),
         10,
         None,
     )
@@ -967,7 +972,7 @@ async fn test_payment_failures() -> testresult::TestResult {
 
 #[tokio::test]
 async fn test_actions_log() -> testresult::TestResult {
-    let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
+    let sandbox = near_sandbox::Sandbox::start_sandbox_with_version("2.15.3").await?;
     let root = DEFAULT_GENESIS_ACCOUNT.to_owned();
     let signer = Signer::from_secret_key(DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY.parse()?)?;
     // initialize voting users
@@ -993,7 +998,7 @@ async fn test_actions_log() -> testresult::TestResult {
         root.clone(),
         signer,
         sandbox,
-        VersionedPolicy::Default(policy_accounts),
+        VersionedPolicy::Default(policy_accounts.iter().map(to_sdk).collect()),
     )
     .await?;
 

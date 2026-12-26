@@ -9,7 +9,7 @@ use near_sandbox::{
     config::{DEFAULT_GENESIS_ACCOUNT, DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY},
 };
 pub use near_sdk::json_types::{Base64VecU8, U64};
-use near_sdk::{AccountIdRef, serde_json::json};
+use near_sdk::serde_json::json;
 
 use near_api::{
     Contract, RPCEndpoint, Signer,
@@ -91,8 +91,14 @@ pub fn staking_wasm_bytes() -> &'static [u8] {
 // Test infrastructure
 // ---------------------------------------------------------------------------
 
-pub static SPUTNIKDAO_FACTORY_CONTRACT_ACCOUNT: &AccountIdRef =
-    AccountIdRef::new_or_panic("sputnik-dao.near");
+pub fn factory_account() -> AccountId {
+    "sputnik-dao.near".parse().unwrap()
+}
+
+/// near-api and near-sdk use different versions of the account id type
+pub fn to_sdk(account_id: &AccountId) -> near_sdk::AccountId {
+    account_id.as_str().parse().unwrap()
+}
 
 pub fn base_token() -> Option<near_sdk::AccountId> {
     None
@@ -106,22 +112,19 @@ pub struct TestContext {
 }
 
 pub async fn setup_factory() -> Result<(TestContext, Contract), Box<dyn std::error::Error>> {
-    let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
+    let sandbox = near_sandbox::Sandbox::start_sandbox_with_version("2.15.3").await?;
     let sandbox_network =
         near_api::NetworkConfig::from_rpc_url("sandbox", sandbox.rpc_addr.parse()?);
 
     sandbox
-        .import_account(
-            RPCEndpoint::mainnet().url,
-            SPUTNIKDAO_FACTORY_CONTRACT_ACCOUNT.to_owned(),
-        )
+        .import_account(RPCEndpoint::mainnet().url, factory_account())
         .initial_balance(NearToken::from_near(100))
         .send()
         .await?;
 
     let signer = Signer::from_secret_key(DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY.parse()?)?;
 
-    let deploy_result = Contract::deploy(SPUTNIKDAO_FACTORY_CONTRACT_ACCOUNT.to_owned())
+    let deploy_result = Contract::deploy(factory_account())
         .use_code(factory_wasm_bytes().to_vec())
         .with_init_call("new", ())?
         .max_gas()
@@ -131,7 +134,7 @@ pub async fn setup_factory() -> Result<(TestContext, Contract), Box<dyn std::err
 
     assert!(deploy_result.is_success());
 
-    let sputnikdao_factory_contract = Contract(SPUTNIKDAO_FACTORY_CONTRACT_ACCOUNT.to_owned());
+    let sputnikdao_factory_contract = Contract(factory_account());
 
     // The factory starts with no default code hash, so we store the DAO wasm and register it.
     let dao_hash: near_sdk::json_types::Base58CryptoHash = sputnikdao_factory_contract
@@ -139,20 +142,14 @@ pub async fn setup_factory() -> Result<(TestContext, Contract), Box<dyn std::err
         .transaction()
         .max_gas()
         .deposit(NearToken::from_near(50))
-        .with_signer(
-            SPUTNIKDAO_FACTORY_CONTRACT_ACCOUNT.to_owned(),
-            signer.clone(),
-        )
+        .with_signer(factory_account(), signer.clone())
         .send_to(&sandbox_network)
         .await?
         .json()?;
     sputnikdao_factory_contract
         .call_function("set_default_code_hash", json!({ "code_hash": dao_hash }))
         .transaction()
-        .with_signer(
-            SPUTNIKDAO_FACTORY_CONTRACT_ACCOUNT.to_owned(),
-            signer.clone(),
-        )
+        .with_signer(factory_account(), signer.clone())
         .send_to(&sandbox_network)
         .await?
         .into_result()?;
@@ -162,14 +159,14 @@ pub async fn setup_factory() -> Result<(TestContext, Contract), Box<dyn std::err
             sandbox,
             sandbox_network,
             signer,
-            root: SPUTNIKDAO_FACTORY_CONTRACT_ACCOUNT.to_owned(),
+            root: factory_account(),
         },
         sputnikdao_factory_contract,
     ))
 }
 
 pub async fn setup_dao() -> testresult::TestResult<(TestContext, Contract)> {
-    let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
+    let sandbox = near_sandbox::Sandbox::start_sandbox_with_version("2.15.3").await?;
     let root_account = DEFAULT_GENESIS_ACCOUNT.to_owned();
     let signer = Signer::from_secret_key(DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY.parse()?)?;
 
@@ -177,7 +174,7 @@ pub async fn setup_dao() -> testresult::TestResult<(TestContext, Contract)> {
         root_account.clone(),
         signer,
         sandbox,
-        VersionedPolicy::Default(vec![root_account.clone()]),
+        VersionedPolicy::Default(vec![to_sdk(&root_account)]),
     )
     .await
 }
@@ -639,7 +636,7 @@ pub async fn set_staking_contract(
         ProposalInput {
             description: "set staking".to_string(),
             kind: ProposalKind::SetStakingContract {
-                staking_id: staking_id.clone(),
+                staking_id: to_sdk(&staking_id),
             },
         },
     )
@@ -651,7 +648,7 @@ pub async fn set_staking_contract(
 
 /// Deploy DAO WASM to a new "dao.{root}" account WITHOUT calling `new`.
 pub async fn deploy_dao_no_init() -> testresult::TestResult<(TestContext, Contract)> {
-    let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
+    let sandbox = near_sandbox::Sandbox::start_sandbox_with_version("2.15.3").await?;
     let root_account = DEFAULT_GENESIS_ACCOUNT.to_owned();
     let signer = Signer::from_secret_key(DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY.parse()?)?;
     let dao_account_id: AccountId = format!("dao.{root_account}").parse()?;

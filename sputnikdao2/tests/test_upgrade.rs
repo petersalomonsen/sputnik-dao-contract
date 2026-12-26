@@ -36,7 +36,7 @@ async fn test_upgrade_using_factory() -> testresult::TestResult {
         purpose: "to test".to_string(),
         metadata: Base64VecU8(vec![]),
     };
-    let policy = VersionedPolicy::Default(vec![root.clone()]);
+    let policy = VersionedPolicy::Default(vec![to_sdk(&root)]);
     let params = json!({ "config": config, "policy": policy }).to_string();
 
     factory
@@ -159,7 +159,7 @@ async fn test_upgrade_other() -> testresult::TestResult {
         ProposalInput {
             description: "test".to_string(),
             kind: ProposalKind::UpgradeRemote {
-                receiver_id: ref_account.clone(),
+                receiver_id: to_sdk(&ref_account),
                 method_name: "upgrade".to_string(),
                 hash,
             },
