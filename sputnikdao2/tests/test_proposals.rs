@@ -98,7 +98,7 @@ async fn test_add_proposal_insufficient_deposit() -> testresult::TestResult {
         .await?
         .data;
     assert_eq!(proposal_output.proposal.description, "rename the dao");
-    assert_eq!(proposal_output.proposal.proposer, alice);
+    assert_eq!(proposal_output.proposal.proposer, to_sdk(&alice));
     assert_eq!(proposal_output.proposal.status, ProposalStatus::InProgress);
 
     Ok(())
@@ -115,7 +115,12 @@ async fn test_bob_cannot_add_proposals() -> testresult::TestResult {
     let new_policy = Policy {
         roles: vec![RolePermission {
             name: "all".to_string(),
-            kind: RoleKind::Group(vec![ctx.root.clone(), alice.clone()].into_iter().collect()),
+            kind: RoleKind::Group(
+                [ctx.root.clone(), alice.clone()]
+                    .iter()
+                    .map(to_sdk)
+                    .collect(),
+            ),
             permissions: vec!["*:VoteApprove".to_string(), "*:AddProposal".to_string()]
                 .into_iter()
                 .collect(),
@@ -219,7 +224,12 @@ async fn test_proposal_change_policy() -> testresult::TestResult {
     let correct_policy = Policy {
         roles: vec![RolePermission {
             name: "all".to_string(),
-            kind: RoleKind::Group(vec![ctx.root.clone(), alice.clone()].into_iter().collect()),
+            kind: RoleKind::Group(
+                [ctx.root.clone(), alice.clone()]
+                    .iter()
+                    .map(to_sdk)
+                    .collect(),
+            ),
             permissions: vec!["*:AddProposal".to_string(), "*:VoteApprove".to_string()]
                 .into_iter()
                 .collect(),
@@ -324,7 +334,7 @@ async fn test_proposal_transfer() -> testresult::TestResult {
         &ctx,
         &dao,
         base_token(),
-        alice.clone(),
+        to_sdk(&alice),
         NearToken::from_near(1).as_yoctonear(),
         None,
     )
@@ -379,7 +389,7 @@ async fn test_proposal_set_staking_contract() -> testresult::TestResult {
         ProposalInput {
             description: "set staking again".to_string(),
             kind: ProposalKind::SetStakingContract {
-                staking_id: staking.0.clone(),
+                staking_id: to_sdk(&staking.0),
             },
         },
     )
@@ -532,7 +542,7 @@ async fn test_proposal_group_changed_during_voting() -> testresult::TestResult {
         &ctx,
         &dao,
         base_token(),
-        alice.clone(),
+        to_sdk(&alice),
         NearToken::from_near(1).as_yoctonear(),
         None,
     )
@@ -540,7 +550,7 @@ async fn test_proposal_group_changed_during_voting() -> testresult::TestResult {
     .json()?;
 
     // Also add a proposal to add alice to council
-    let add_member_id: u64 = add_member_proposal(&ctx, &dao, alice.clone())
+    let add_member_id: u64 = add_member_proposal(&ctx, &dao, to_sdk(&alice))
         .await
         .json()?;
 
@@ -592,8 +602,8 @@ async fn test_proposal_transfer_ft() -> testresult::TestResult {
     let transfer_id: u64 = add_transfer_proposal(
         &ctx,
         &dao,
-        Some(test_token.0.clone()),
-        alice.clone(),
+        Some(to_sdk(&test_token.0)),
+        to_sdk(&alice),
         10,
         None,
     )
