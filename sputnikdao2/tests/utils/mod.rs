@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 // std::cell::OnceCell is not Sync and cannot be placed in a static; std::sync::OnceLock is its
 // thread-safe counterpart and is the correct choice for lazy-initialised statics in async tests.
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use near_contract_standards::fungible_token::Balance;
 use near_sandbox::{
@@ -28,20 +28,34 @@ use sputnikdao2::{
 // ---------------------------------------------------------------------------
 
 static DAO_WASM: OnceLock<Vec<u8>> = OnceLock::new();
+static DAO_WITHOUT_SCRIPTS_WASM: OnceLock<Vec<u8>> = OnceLock::new();
 static FACTORY_WASM: OnceLock<Vec<u8>> = OnceLock::new();
 static TEST_TOKEN_WASM: OnceLock<Vec<u8>> = OnceLock::new();
 static STAKING_WASM: OnceLock<Vec<u8>> = OnceLock::new();
 
+/// Both ways of building the DAO write to the same file
+static DAO_BUILD: Mutex<()> = Mutex::new(());
+
+fn build_dao(features: Option<String>) -> Vec<u8> {
+    let _one_at_a_time = DAO_BUILD.lock().unwrap();
+    let wasm_path = cargo_near_build::build_with_cli(cargo_near_build::BuildOpts {
+        features,
+        ..Default::default()
+    })
+    .expect("Failed to build sputnikdao2");
+    std::fs::read(&wasm_path).expect("Failed to read sputnikdao2.wasm")
+}
+
 /// Build sputnikdao2 (the current package) and return its WASM bytes.
 pub fn dao_wasm_bytes() -> &'static [u8] {
     DAO_WASM.get_or_init(|| {
-        let wasm_path = cargo_near_build::build_with_cli(cargo_near_build::BuildOpts {
-            features: cfg!(feature = "policy-script").then(|| "policy-script".to_string()),
-            ..Default::default()
-        })
-        .expect("Failed to build sputnikdao2");
-        std::fs::read(&wasm_path).expect("Failed to read sputnikdao2.wasm")
+        build_dao(cfg!(feature = "policy-script").then(|| "policy-script".to_string()))
     })
+}
+
+/// Build sputnikdao2 without policy scripts, which is how it is by default.
+pub fn dao_without_scripts_wasm_bytes() -> &'static [u8] {
+    DAO_WITHOUT_SCRIPTS_WASM.get_or_init(|| build_dao(None))
 }
 
 /// Build sputnikdao-factory2 and return its WASM bytes.

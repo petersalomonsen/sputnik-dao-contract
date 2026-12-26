@@ -141,6 +141,19 @@ impl Dao {
         Ok(())
     }
 
+    /// Replace the contract, with the key of the account
+    async fn deploy(&self, code: &[u8]) -> TestResult {
+        Contract::deploy(self.contract.0.clone())
+            .use_code(code.to_vec())
+            .with_init_call("migrate", json!({}))?
+            .max_gas()
+            .with_signer(self.ctx.signer.clone())
+            .send_to(&self.ctx.sandbox_network)
+            .await?
+            .into_result()?;
+        Ok(())
+    }
+
     async fn shop_balance(&self) -> testresult::TestResult<u128> {
         Ok(near_api::Tokens::account(account("shop"))
             .near_balance()
@@ -324,14 +337,7 @@ async fn test_upgrade_keeps_script() -> TestResult {
         Err(_) => dao_wasm_bytes().to_vec(),
     };
     for code in [other, dao_wasm_bytes().to_vec()] {
-        Contract::deploy(dao.contract.0.clone())
-            .use_code(code)
-            .with_init_call("migrate", json!({}))?
-            .max_gas()
-            .with_signer(dao.ctx.signer.clone())
-            .send_to(&dao.ctx.sandbox_network)
-            .await?
-            .into_result()?;
+        dao.deploy(&code).await?;
         let script: Value = dao.view("get_policy_script", json!({})).await?;
         assert_eq!(script["script"], SCRIPT);
 
@@ -345,5 +351,109 @@ async fn test_upgrade_keeps_script() -> TestResult {
     dao.approve(&["identity"], before).await?;
     assert_eq!(dao.status(before).await?, "Approved");
     assert_eq!(dao.shop_balance().await?, 17);
+    Ok(())
+}
+
+/// The votes weigh as many tokens as each account has delegated, instead of one each
+#[tokio::test]
+async fn test_votes_weighted_by_tokens() -> TestResult {
+    let dao = Dao::new().await?;
+    // The DAO only looks at which account calls it, so this does not have to be a contract
+    let staking = Contract(create_named_account(&dao.ctx, "staking", 10).await?);
+    let id = dao
+        .propose(json!({"SetStakingContract": {"staking_id": staking.0}}))
+        .await?;
+    dao.approve(&["key", "identity"], id).await?;
+    for (who, tokens) in [("key", 10), ("identity", 30), ("recovery", 60)] {
+        register_and_delegate(&dao.ctx, &dao.contract, &staking, &account(who), tokens).await?;
+    }
+    let mut policy: Value = dao.view("get_policy", json!({})).await?;
+    policy["roles"][1]["name"] = json!("holders");
+    policy["roles"][1]["kind"] = json!({"Member": "1"});
+    policy["default_vote_policy"] =
+        json!({"weight_kind": "TokenWeight", "quorum": "0", "threshold": [1, 2]});
+    let id = dao
+        .propose(json!({"ChangePolicy": {"policy": policy}}))
+        .await?;
+    dao.approve(&["key", "identity"], id).await?;
+    assert_eq!(dao.status(id).await?, "Approved");
+    // 70 of 100 tokens
+    let args = json!({"script": SCRIPT, "change_delay_seconds": DELAY_SECONDS});
+    let id = dao
+        .propose(dao.call_self("set_policy_script", args))
+        .await?;
+    dao.approve(&["key", "recovery"], id).await?;
+    assert_eq!(dao.status(id).await?, "Approved");
+
+    // Most of the tokens are not enough without the accounts that the script requires
+    let small = dao.propose(Dao::transfer(5)).await?;
+    dao.approve(&["recovery"], small).await?;
+    assert_eq!(dao.status(small).await?, "InProgress");
+    assert_eq!(dao.shop_balance().await?, 10);
+    dao.approve(&["key", "identity"], small).await?;
+    assert_eq!(dao.status(small).await?, "Approved");
+    assert_eq!(dao.shop_balance().await?, 15);
+
+    // Those accounts are not enough without most of the tokens. The wait starts when they are.
+    let large = dao.propose(Dao::transfer(50)).await?;
+    dao.approve(&["key", "identity"], large).await?;
+    let passed = || dao.view::<Value>("get_proposal_passed_time", json!({"id": large}));
+    assert!(passed().await?.is_null());
+    dao.approve(&["recovery"], large).await?;
+    assert!(passed().await?.is_string());
+    assert_eq!(dao.status(large).await?, "InProgress");
+
+    // More tokens are delegated during the wait, so that the 100 are no longer most of them
+    register_and_delegate(&dao.ctx, &dao.contract, &staking, &staking.0, 200).await?;
+    wait().await;
+    assert_error(dao.act("key", large, "Finalize").await, "ERR_PROPOSAL_NOT");
+    assert_eq!(dao.shop_balance().await?, 15);
+    dao.approve(&["staking"], large).await?;
+    assert_eq!(dao.status(large).await?, "Approved");
+    assert_eq!(dao.shop_balance().await?, 65);
+    Ok(())
+}
+
+/// Without policy scripts in the contract, only the votes count. The script is still stored, and
+/// applies again if the contract gets policy scripts back.
+#[tokio::test]
+async fn test_upgrade_to_contract_without_scripts() -> TestResult {
+    let dao = Dao::new().await?;
+    dao.set_first_script(SCRIPT, json!([])).await?;
+    // The script holds these back, since the identity has not approved them
+    let small = dao.propose(Dao::transfer(5)).await?;
+    dao.approve(&["key", "recovery"], small).await?;
+    assert_eq!(dao.status(small).await?, "InProgress");
+    let one_vote = dao.propose(Dao::transfer(5)).await?;
+    dao.approve(&["key"], one_vote).await?;
+
+    dao.deploy(dao_without_scripts_wasm_bytes()).await?;
+    let script = dao
+        .call(&account("key"), "get_policy_script", json!({}))
+        .await;
+    assert_error(script, "MethodNotFound");
+
+    // The DAO and its votes are still there, and two votes are now enough, but not one
+    assert_eq!(dao.shop_balance().await?, 10);
+    dao.act("key", small, "Finalize").await?;
+    assert_eq!(dao.status(small).await?, "Approved");
+    assert_eq!(dao.shop_balance().await?, 15);
+    assert_error(
+        dao.act("key", one_vote, "Finalize").await,
+        "ERR_PROPOSAL_NOT",
+    );
+    let large = dao.propose(Dao::transfer(50)).await?;
+    dao.approve(&["key", "recovery"], large).await?;
+    assert_eq!(dao.status(large).await?, "Approved");
+    assert_eq!(dao.shop_balance().await?, 65);
+
+    dao.deploy(dao_wasm_bytes()).await?;
+    let script: Value = dao.view("get_policy_script", json!({})).await?;
+    assert_eq!(script["script"], SCRIPT);
+    dao.approve(&["recovery"], one_vote).await?;
+    assert_eq!(dao.status(one_vote).await?, "InProgress");
+    dao.approve(&["identity"], one_vote).await?;
+    assert_eq!(dao.status(one_vote).await?, "Approved");
+    assert_eq!(dao.shop_balance().await?, 70);
     Ok(())
 }
