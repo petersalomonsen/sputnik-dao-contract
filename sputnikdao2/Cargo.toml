@@ -14,6 +14,14 @@ near-sdk = { version = "5.33", features = ["global-contracts"] }
 near-contract-standards = "5.33"
 hex = "0.4.3"
 
+# Only for the contract itself, not when cargo near builds for the host to generate the ABI
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+quickjs-rust-near = { path = "../../quickjs-rust-near", features = ["library"], optional = true }
+
+[features]
+# A policy written in JavaScript, on top of the votes
+policy-script = ["dep:quickjs-rust-near"]
+
 [dev-dependencies]
 cargo-near-build = "0.11.1"
 near-sandbox = "0.3.5"

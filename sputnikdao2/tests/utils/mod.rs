@@ -35,8 +35,11 @@ static STAKING_WASM: OnceLock<Vec<u8>> = OnceLock::new();
 /// Build sputnikdao2 (the current package) and return its WASM bytes.
 pub fn dao_wasm_bytes() -> &'static [u8] {
     DAO_WASM.get_or_init(|| {
-        let wasm_path = cargo_near_build::build_with_cli(Default::default())
-            .expect("Failed to build sputnikdao2");
+        let wasm_path = cargo_near_build::build_with_cli(cargo_near_build::BuildOpts {
+            features: cfg!(feature = "policy-script").then(|| "policy-script".to_string()),
+            ..Default::default()
+        })
+        .expect("Failed to build sputnikdao2");
         std::fs::read(&wasm_path).expect("Failed to read sputnikdao2.wasm")
     })
 }
@@ -118,7 +121,7 @@ pub async fn setup_factory() -> Result<(TestContext, Contract), Box<dyn std::err
 
     sandbox
         .import_account(RPCEndpoint::mainnet().url, factory_account())
-        .initial_balance(NearToken::from_near(100))
+        .initial_balance(NearToken::from_near(300))
         .send()
         .await?;
 
@@ -141,7 +144,12 @@ pub async fn setup_factory() -> Result<(TestContext, Contract), Box<dyn std::err
         .call_function_raw("store", dao_wasm_bytes().to_vec())
         .transaction()
         .max_gas()
-        .deposit(NearToken::from_near(50))
+        // The factory requires 11 NEAR per 100 kB
+        .deposit(NearToken::from_near(if cfg!(feature = "policy-script") {
+            120
+        } else {
+            50
+        }))
         .with_signer(factory_account(), signer.clone())
         .send_to(&sandbox_network)
         .await?

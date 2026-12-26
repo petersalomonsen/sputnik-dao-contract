@@ -99,10 +99,16 @@ async fn test_upgrade_using_factory() -> testresult::TestResult {
             }),
         )
         .transaction()
+        // The factory passes the code of the contract along, which takes more gas if it is large
+        .max_gas()
         .with_signer(root.clone(), ctx.signer)
         .send_to(&ctx.sandbox_network)
         .await?
         .into_result()?;
+    println!(
+        "upgrade through factory: {}",
+        act_proposal_result.total_gas_burnt
+    );
     assert_eq!(
         0,
         act_proposal_result.failures().len(),

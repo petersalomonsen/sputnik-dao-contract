@@ -165,6 +165,13 @@ pub fn update() {
     let contract: Option<Contract> = env::state_read();
 
     if let (Some(mut contract), true) = (contract, is_auto_update) {
+        // The factory needs no votes, so this would be a way around the policy script
+        #[cfg(feature = "policy-script")]
+        assert!(
+            crate::policy_script::read_policy_script().is_none(),
+            "ERR_NO_AUTO_UPDATE_WITH_POLICY_SCRIPT"
+        );
+
         // Scan the last 5 proposals for a matching InProgress UpgradeSelf proposal.
         let last_id = contract.last_proposal_id;
         let start_id = last_id.saturating_sub(5);

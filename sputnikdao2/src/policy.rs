@@ -394,6 +394,16 @@ impl Policy {
             // Proposal expired.
             return ProposalStatus::Expired;
         };
+        self.vote_status(proposal, roles, total_supply)
+    }
+
+    /// Status by the votes alone, regardless of the proposal period.
+    pub(crate) fn vote_status(
+        &self,
+        proposal: &Proposal,
+        roles: Vec<String>,
+        total_supply: Balance,
+    ) -> ProposalStatus {
         for role in roles {
             let role_info = self.internal_get_role(&role).expect("ERR_MISSING_ROLE");
             let vote_policy = role_info

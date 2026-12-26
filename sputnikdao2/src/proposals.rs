@@ -40,7 +40,7 @@ pub enum ProposalStatus {
 #[cfg_attr(not(target_arch = "wasm32"), derive(Debug))]
 #[serde(deny_unknown_fields)]
 pub struct ActionCall {
-    method_name: String,
+    pub(crate) method_name: String,
     args: Base64VecU8,
     deposit: NearToken,
     gas: Gas,
@@ -519,6 +519,18 @@ impl Contract {
         }
     }
 
+    /// Status of the proposal by the votes.
+    #[cfg(not(feature = "policy-script"))]
+    fn internal_proposal_status(
+        &self,
+        policy: &Policy,
+        proposal: &Proposal,
+        _proposal_id: u64,
+        roles: Vec<String>,
+    ) -> ProposalStatus {
+        policy.proposal_status(proposal, roles, self.total_delegation_amount)
+    }
+
     pub(crate) fn internal_user_info(&self) -> UserInfo {
         let account_id = env::predecessor_account_id();
         UserInfo {
@@ -635,8 +647,7 @@ impl Contract {
                 );
 
                 // Updates proposal status with new votes using the policy.
-                proposal.status =
-                    policy.proposal_status(&proposal, roles, self.total_delegation_amount);
+                proposal.status = self.internal_proposal_status(&policy, &proposal, id, roles);
                 if proposal.status == ProposalStatus::Approved {
                     self.internal_execute_proposal(&policy, &proposal, id)
                         .detach();
@@ -663,10 +674,11 @@ impl Contract {
             //  - if the number of votes in the group has changed (new members has been added) -
             //      the proposal can loose it's approved state. In this case new proposal needs to be made, this one can only expire.
             Action::Finalize => {
-                proposal.status = policy.proposal_status(
+                proposal.status = self.internal_proposal_status(
+                    &policy,
                     &proposal,
+                    id,
                     policy.roles.iter().map(|r| r.name.clone()).collect(),
-                    self.total_delegation_amount,
                 );
                 match proposal.status {
                     ProposalStatus::Approved => {
