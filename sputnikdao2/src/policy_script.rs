@@ -22,6 +22,8 @@ const NS: u64 = 1_000_000_000;
 /// The factory answers within a few blocks. If that fails, there has to be a new proposal.
 const APPROVED_UPGRADE_PERIOD: u64 = 60 * 60 * NS;
 const DEFAULT_CHANGE_DELAY_SECONDS: u64 = 7 * 24 * 60 * 60;
+/// Ten years. So that a mistyped number can not leave a proposal open forever.
+const MAX_SCRIPT_DELAY_SECONDS: u64 = 10 * 365 * 24 * 60 * 60;
 
 #[derive(Clone)]
 #[near(serializers=[borsh, json])]
@@ -48,6 +50,9 @@ enum VersionedPolicyScript {
 pub struct Requirements {
     pub approvals: Vec<AccountId>,
     pub delay_seconds: u64,
+    /// Reject the proposal, whatever the rest of the answer is. This is final.
+    #[serde(default)]
+    pub reject: bool,
 }
 
 pub(crate) fn read_policy_script() -> Option<PolicyScript> {
@@ -82,6 +87,11 @@ pub(crate) fn clear_approved_upgrade() {
 
 fn passed_key(proposal_id: u64) -> Vec<u8> {
     [PASSED_KEY, &proposal_id.to_le_bytes()].concat()
+}
+
+/// For proposals that are finished.
+pub(crate) fn forget_passed_time(proposal_id: u64) {
+    env::storage_remove(&passed_key(proposal_id));
 }
 
 /// Whether all the proposal does is to change the script. The script is not asked about this,
@@ -147,6 +157,9 @@ fn status_after_votes(
     proposal_period: u64,
     now: u64,
 ) -> ProposalStatus {
+    if requirements.reject {
+        return ProposalStatus::Rejected;
+    }
     let delay = requirements
         .delay_seconds
         .max(minimum_delay_seconds)
@@ -179,6 +192,17 @@ fn run_script(_script: &str, _function_name: &str, _input: &str) -> Result<Strin
     Err("Scripts only run in the contract".to_string())
 }
 
+fn parse_answer(answer: &str) -> Result<Requirements, String> {
+    let requirements: Requirements =
+        near_sdk::serde_json::from_str(answer).map_err(|error| error.to_string())?;
+    if requirements.delay_seconds > MAX_SCRIPT_DELAY_SECONDS {
+        return Err(format!(
+            "delay_seconds is more than {MAX_SCRIPT_DELAY_SECONDS}"
+        ));
+    }
+    Ok(requirements)
+}
+
 /// Ask the script. Anything but a clear answer fails the transaction, so that nothing is
 /// approved by mistake.
 fn ask_script(script: &str, proposal_id: u64, proposal: &Proposal) -> Requirements {
@@ -193,11 +217,30 @@ fn ask_script(script: &str, proposal_id: u64, proposal: &Proposal) -> Requiremen
     });
     let answer = run_script(script, "policy", &input.to_string())
         .unwrap_or_else(|error| env::panic_str(&format!("ERR_POLICY_SCRIPT: {error}")));
-    near_sdk::serde_json::from_str(&answer)
+    parse_answer(&answer)
         .unwrap_or_else(|error| env::panic_str(&format!("ERR_POLICY_SCRIPT_ANSWER: {error}")))
 }
 
 impl Contract {
+    /// The policy, or the number of delegated tokens, may have changed since the votes passed, so
+    /// that they are not enough anymore. If the next vote makes them enough again, that is a new
+    /// pass, with a new wait. This has to be called before that vote is counted, since they are
+    /// enough after it.
+    pub(crate) fn forget_lapsed_passed_time(
+        &self,
+        policy: &Policy,
+        proposal: &Proposal,
+        proposal_id: u64,
+    ) {
+        if env::storage_has_key(&passed_key(proposal_id)) {
+            let all_roles = policy.roles.iter().map(|r| r.name.clone()).collect();
+            let status = policy.vote_status(proposal, all_roles, self.total_delegation_amount);
+            if status != ProposalStatus::Approved {
+                forget_passed_time(proposal_id);
+            }
+        }
+    }
+
     /// Status of the proposal by the votes, and then by the policy script if there is one.
     pub(crate) fn internal_proposal_status(
         &self,
@@ -209,6 +252,15 @@ impl Contract {
         let Some(script) = read_policy_script() else {
             return policy.proposal_status(proposal, roles, self.total_delegation_amount);
         };
+        // Also checked by `proposal_status`, but that is not always called below. Without this, a
+        // proposal that has been executed could be executed again.
+        assert!(
+            matches!(
+                proposal.status,
+                ProposalStatus::InProgress | ProposalStatus::Failed
+            ),
+            "ERR_PROPOSAL_NOT_IN_PROGRESS"
+        );
         let changes_rules = changes_rules(&proposal.kind);
         if changes_rules
             && script
@@ -319,7 +371,8 @@ impl Contract {
         ask_script(&script, id, &proposal)
     }
 
-    /// When the votes approved the proposal, which is what the delay counts from.
+    /// When the votes approved the proposal, which is what the delay counts from. Nothing if they
+    /// have not, or if the proposal is finished: approved and executed, rejected, removed or expired.
     pub fn get_proposal_passed_time(&self, id: u64) -> Option<U64> {
         env::storage_read(&passed_key(id))
             .map(|data| U64(u64::from_le_bytes(data.try_into().unwrap())))
@@ -351,6 +404,7 @@ mod tests {
         let requirements = Requirements {
             approvals: vec![accounts(1)],
             delay_seconds: 10,
+            reject: false,
         };
         let status = |votes: &[(AccountId, Vote)], minimum: u64, now: u64| {
             status_after_votes(
@@ -376,9 +430,28 @@ mod tests {
         let forever = Requirements {
             approvals: vec![],
             delay_seconds: u64::MAX,
+            reject: false,
         };
         let status = status_after_votes(&proposal(&[]), &forever, 0, NS, NS, 1000 * NS);
         assert_eq!(status, ProposalStatus::InProgress);
+
+        // Rejecting comes before everything else, also while waiting and after expiry
+        let reject = Requirements {
+            approvals: vec![accounts(1)],
+            delay_seconds: 10,
+            reject: true,
+        };
+        for now in [100, 115, 1000] {
+            let status = status_after_votes(
+                &proposal(&approved),
+                &reject,
+                0,
+                100 * NS,
+                50 * NS,
+                now * NS,
+            );
+            assert_eq!(status, ProposalStatus::Rejected);
+        }
     }
 
     #[test]
@@ -437,8 +510,11 @@ mod tests {
 
     #[test]
     fn test_answer_must_be_clear() {
-        let parse = |s: &str| near_sdk::serde_json::from_str::<Requirements>(s).is_ok();
+        let parse = |s: &str| parse_answer(s).is_ok();
         assert!(parse(r#"{"approvals":["a.near"],"delay_seconds":1}"#));
+        assert!(parse(r#"{"approvals":[],"delay_seconds":315360000}"#));
+        let reject = r#"{"approvals":[],"delay_seconds":0,"reject":true}"#;
+        assert!(parse_answer(reject).unwrap().reject);
         for unclear in [
             "{}",
             "true",
@@ -449,6 +525,9 @@ mod tests {
             r#"{"approvals":[],"delay_seconds":null}"#,
             r#"{"approvals":["Not An Account"],"delay_seconds":1}"#,
             r#"{"approvals":[],"delay_seconds":1,"delay_secs":9}"#,
+            r#"{"approvals":[],"delay_seconds":315360001}"#,
+            r#"{"approvals":[],"delay_seconds":0,"reject":"yes"}"#,
+            r#"{"reject":true}"#,
         ] {
             assert!(!parse(unclear), "{unclear}");
         }

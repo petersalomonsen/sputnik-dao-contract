@@ -37,6 +37,14 @@ fn account(name: &str) -> AccountId {
 impl Dao {
     /// A DAO where two of the three members can approve
     async fn new() -> testresult::TestResult<Self> {
+        let members = ["key", "identity", "recovery"].map(account);
+        Self::with_policy(VersionedPolicy::Default(
+            members.iter().map(to_sdk).collect(),
+        ))
+        .await
+    }
+
+    async fn with_policy(policy: VersionedPolicy) -> testresult::TestResult<Self> {
         let sandbox = near_sandbox::Sandbox::start_sandbox_with_version("2.15.3").await?;
         let members = ["key", "identity", "recovery"].map(account);
         for member in members.iter().chain([&account("shop")]) {
@@ -47,13 +55,9 @@ impl Dao {
                 .await?;
         }
         let signer = Signer::from_secret_key(DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY.parse()?)?;
-        let (ctx, contract) = setup_dao_with_params(
-            DEFAULT_GENESIS_ACCOUNT.to_owned(),
-            signer,
-            sandbox,
-            VersionedPolicy::Default(members.iter().map(to_sdk).collect()),
-        )
-        .await?;
+        let (ctx, contract) =
+            setup_dao_with_params(DEFAULT_GENESIS_ACCOUNT.to_owned(), signer, sandbox, policy)
+                .await?;
         let proposer = contract.0.clone();
         Ok(Self {
             ctx,
@@ -128,16 +132,23 @@ impl Dao {
     }
 
     async fn propose(&self, kind: Value) -> testresult::TestResult<u64> {
+        self.propose_as(&self.proposer, kind).await
+    }
+
+    async fn propose_as(&self, who: &AccountId, kind: Value) -> testresult::TestResult<u64> {
         let kind: ProposalKind = near_sdk::serde_json::from_value(kind)?;
         let proposal = ProposalInput {
             description: "test".to_string(),
             kind,
         };
-        Ok(
-            add_proposal_as(&self.ctx, &self.contract, &self.proposer, proposal)
-                .await
-                .json()?,
-        )
+        Ok(add_proposal_as(&self.ctx, &self.contract, who, proposal)
+            .await
+            .json()?)
+    }
+
+    async fn passed_time(&self, id: u64) -> testresult::TestResult<Option<String>> {
+        self.view("get_proposal_passed_time", json!({"id": id}))
+            .await
     }
 
     async fn act(&self, who: &str, id: u64, action: &str) -> Result<u64, String> {
@@ -238,6 +249,14 @@ async fn test_small_and_large_transfers() -> TestResult {
         gas_with as f64 / 1e12
     );
 
+    // It is only paid once
+    assert_error(
+        dao.act("key", small, "Finalize").await,
+        "ERR_PROPOSAL_NOT_IN_PROGRESS",
+    );
+    assert_eq!(dao.shop_balance().await?, 16);
+    assert_eq!(dao.passed_time(small).await?, None);
+
     // One vote is never enough, whatever the script says
     let one = dao.propose(Dao::transfer(5)).await?;
     dao.approve(&["key"], one).await?;
@@ -251,10 +270,17 @@ async fn test_small_and_large_transfers() -> TestResult {
         .view("get_proposal_requirements", json!({"id": large}))
         .await?;
     assert_eq!(requirements["delay_seconds"], DELAY_SECONDS);
+    assert!(dao.passed_time(large).await?.is_some());
     wait().await;
     dao.act("key", large, "Finalize").await?;
     assert_eq!(dao.status(large).await?, "Approved");
     assert_eq!(dao.shop_balance().await?, 66);
+    assert_error(
+        dao.act("key", large, "Finalize").await,
+        "ERR_PROPOSAL_NOT_IN_PROGRESS",
+    );
+    assert_eq!(dao.shop_balance().await?, 66);
+    assert_eq!(dao.passed_time(large).await?, None);
     Ok(())
 }
 
@@ -441,10 +467,10 @@ async fn test_votes_weighted_by_tokens() -> TestResult {
     // Those accounts are not enough without most of the tokens. The wait starts when they are.
     let large = dao.propose(Dao::transfer(50)).await?;
     dao.approve(&["key", "identity"], large).await?;
-    let passed = || dao.view::<Value>("get_proposal_passed_time", json!({"id": large}));
-    assert!(passed().await?.is_null());
+    assert_eq!(dao.passed_time(large).await?, None);
     dao.approve(&["recovery"], large).await?;
-    assert!(passed().await?.is_string());
+    let passed = dao.passed_time(large).await?;
+    assert!(passed.is_some());
     assert_eq!(dao.status(large).await?, "InProgress");
 
     // More tokens are delegated during the wait, so that the 100 are no longer most of them
@@ -452,7 +478,12 @@ async fn test_votes_weighted_by_tokens() -> TestResult {
     wait().await;
     assert_error(dao.act("key", large, "Finalize").await, "ERR_PROPOSAL_NOT");
     assert_eq!(dao.shop_balance().await?, 15);
+    // With the new tokens it is most of them again, but that is a new wait
     dao.approve(&["staking"], large).await?;
+    assert_eq!(dao.status(large).await?, "InProgress");
+    assert_ne!(dao.passed_time(large).await?, passed);
+    wait().await;
+    dao.act("key", large, "Finalize").await?;
     assert_eq!(dao.status(large).await?, "Approved");
     assert_eq!(dao.shop_balance().await?, 65);
     Ok(())
@@ -564,5 +595,314 @@ async fn test_upgrade_with_proposal() -> TestResult {
     // It did not become a new proposal, as an update that the DAO has not asked for would
     let last: u64 = dao.view("get_last_proposal_id", json!({})).await?;
     assert_eq!(last, upgrade + 1);
+    Ok(())
+}
+
+/// The votes are no longer enough after a policy change, and then a new vote makes them enough
+#[tokio::test]
+async fn test_new_wait_when_votes_pass_again() -> TestResult {
+    let dao = Dao::new().await?;
+    dao.set_first_script(SCRIPT, json!([])).await?;
+    let mut policy: Value = dao.view("get_policy", json!({})).await?;
+    policy["default_vote_policy"]["threshold"] = json!("3");
+    let change = dao
+        .propose(json!({"ChangePolicy": {"policy": policy}}))
+        .await?;
+    let large = dao.propose(Dao::transfer(50)).await?;
+    for id in [change, large] {
+        dao.approve(&["key", "identity"], id).await?;
+    }
+    let passed = dao.passed_time(large).await?;
+    wait().await;
+    dao.act("key", change, "Finalize").await?;
+    assert_error(dao.act("key", large, "Finalize").await, "ERR_PROPOSAL_NOT");
+
+    dao.approve(&["recovery"], large).await?;
+    assert_eq!(dao.status(large).await?, "InProgress");
+    assert_ne!(dao.passed_time(large).await?, passed);
+    assert_error(dao.act("key", large, "Finalize").await, "ERR_PROPOSAL_NOT");
+    assert_eq!(dao.shop_balance().await?, 10);
+    wait().await;
+    dao.act("key", large, "Finalize").await?;
+    assert_eq!(dao.shop_balance().await?, 60);
+    Ok(())
+}
+
+/// The "known receivers" example in the pull request, with a shorter wait
+#[tokio::test]
+async fn test_script_rejects() -> TestResult {
+    let script = "function policy(proposal) {
+        const known = ['payroll.near', 'hosting.near'];
+        const transfer = proposal.kind.Transfer;
+        if (!transfer || known.includes(transfer.receiver_id)) {
+            return { approvals: [], delay_seconds: 0 };
+        }
+        const stopped = Object.values(proposal.votes).includes('Reject');
+        if (stopped) {
+            return { approvals: [], delay_seconds: 0, reject: true };
+        }
+        return { approvals: [], delay_seconds: 12 };
+    }";
+    let dao = Dao::new().await?;
+    dao.set_first_script(script, json!([])).await?;
+    let stopped = dao.propose_as(&account("shop"), Dao::transfer(5)).await?;
+    let fine = dao.propose(Dao::transfer(7)).await?;
+    for id in [stopped, fine] {
+        dao.approve(&["key", "identity"], id).await?;
+        assert_eq!(dao.status(id).await?, "InProgress");
+    }
+    // The bond of 1 NEAR, and some gas
+    assert_eq!(dao.shop_balance().await?, 8);
+    dao.act("recovery", stopped, "VoteReject").await?;
+    assert_eq!(dao.status(stopped).await?, "Rejected");
+    assert_eq!(dao.passed_time(stopped).await?, None);
+    assert_eq!(dao.shop_balance().await?, 9);
+
+    // Rejecting is final
+    wait().await;
+    assert_error(
+        dao.act("key", stopped, "Finalize").await,
+        "ERR_PROPOSAL_NOT_IN_PROGRESS",
+    );
+    dao.act("key", fine, "Finalize").await?;
+    assert_eq!(dao.shop_balance().await?, 16);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_script_rejects_without_a_vote_and_long_delay_fails() -> TestResult {
+    let script = "function policy(proposal) {
+        if (proposal.kind === 'Vote') {
+            return { approvals: [], delay_seconds: 10 * 365 * 24 * 60 * 60 + 1 };
+        }
+        return {
+            approvals: ['recovery.sandbox'],
+            delay_seconds: 0,
+            reject: proposal.now - proposal.submitted_at > 12,
+        };
+    }";
+    let dao = Dao::new().await?;
+    dao.set_first_script(script, json!([])).await?;
+    let vote = dao.propose(json!("Vote")).await?;
+    dao.approve(&["key"], vote).await?;
+    assert_error(
+        dao.approve(&["identity"], vote).await,
+        "ERR_POLICY_SCRIPT_ANSWER: delay_seconds",
+    );
+    assert_eq!(dao.passed_time(vote).await?, None);
+
+    let late = dao.propose(Dao::transfer(5)).await?;
+    dao.approve(&["key", "identity"], late).await?;
+    assert_eq!(dao.status(late).await?, "InProgress");
+    wait().await;
+    dao.act("key", late, "Finalize").await?;
+    assert_eq!(dao.status(late).await?, "Rejected");
+    assert_eq!(dao.passed_time(late).await?, None);
+    assert_eq!(dao.shop_balance().await?, 10);
+    Ok(())
+}
+
+/// A proposal that failed can be tried again without another wait
+#[tokio::test]
+async fn test_failed_proposal_keeps_passed_time() -> TestResult {
+    let dao = Dao::new().await?;
+    dao.set_first_script(SCRIPT, json!([])).await?;
+    let call = json!({"FunctionCall": {"receiver_id": "shop.sandbox", "actions": [{
+        "method_name": "not_a_contract", "args": "", "deposit": "0", "gas": "10000000000000"
+    }]}});
+    let id = dao.propose(call).await?;
+    dao.approve(&["key", "identity"], id).await?;
+    let passed = dao.passed_time(id).await?;
+    wait().await;
+    for _ in 0..2 {
+        // Fails again, but that means that it was tried
+        dao.act("key", id, "Finalize").await?;
+        assert_eq!(dao.status(id).await?, "Failed");
+        assert_eq!(dao.passed_time(id).await?, passed);
+    }
+    Ok(())
+}
+
+/// The "account that can be recovered" example in the pull request. Two factors, and the identity
+/// wins if they disagree.
+const TWO_FACTORS: &str = "
+function policy(proposal) {
+    if (proposal.kind.AddMemberToRole || proposal.kind.RemoveMemberFromRole) {
+        return { approvals: [], delay_seconds: 0 };
+    }
+    return { approvals: ['key.sandbox', 'identity.sandbox'], delay_seconds: 0 };
+}";
+
+impl Dao {
+    async fn two_factors() -> testresult::TestResult<Self> {
+        let role = |name: &str, permissions: Value| {
+            json!({
+                "name": name, "kind": {"Group": [account(name)]},
+                "permissions": permissions, "vote_policy": {}
+            })
+        };
+        let policy = json!({
+            "roles": [
+                role("key", json!(["*:AddProposal", "*:VoteApprove", "*:Finalize"])),
+                role("identity", json!(["*:*"])),
+            ],
+            // The quorum also applies to a role without members, where the threshold becomes 0
+            "default_vote_policy": {"weight_kind": "RoleWeight", "quorum": "1", "threshold": "1"},
+            "proposal_bond": NearToken::from_near(1),
+            "proposal_period": "604800000000000",
+            "bounty_bond": NearToken::from_near(1),
+            "bounty_forgiveness_period": "604800000000000",
+        });
+        let dao = Self::with_policy(near_sdk::serde_json::from_value(policy)?).await?;
+        let first = dao
+            .start_as("identity", dao.script_change(TWO_FACTORS, "identity"))
+            .await?;
+        assert_eq!(dao.status(first).await?, "Approved");
+        Ok(dao)
+    }
+
+    fn script_change(&self, script: &str, guardian: &str) -> Value {
+        let args = json!({
+            "script": script, "change_delay_seconds": DELAY_SECONDS, "guardians": [account(guardian)]
+        });
+        self.call_self("set_policy_script", args)
+    }
+
+    /// Propose something and approve it
+    async fn start_as(&self, who: &str, kind: Value) -> testresult::TestResult<u64> {
+        let id = self.propose_as(&account(who), kind).await?;
+        self.approve(&[who], id).await?;
+        Ok(id)
+    }
+
+    /// One factor replaces the other, or its own key, with `new`
+    async fn replace(&self, who: &str, role: &str, new: &str) -> testresult::TestResult<Vec<u64>> {
+        let member = |name: &str| json!({"member_id": account(name), "role": role});
+        let old_account = format!("{role}.sandbox");
+        let script = TWO_FACTORS.replace(&old_account, &format!("{new}.sandbox"));
+        let guardian = if role == "identity" { new } else { "identity" };
+        let mut ids = vec![];
+        for kind in [
+            json!({"AddMemberToRole": member(new)}),
+            json!({"RemoveMemberFromRole": member(role)}),
+            self.script_change(&script, guardian),
+        ] {
+            let id = self.start_as(who, kind).await?;
+            assert_eq!(self.status(id).await?, "InProgress");
+            assert_error(self.act(who, id, "Finalize").await, "ERR_PROPOSAL_NOT");
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+}
+
+#[tokio::test]
+async fn test_two_factors_both_present() -> TestResult {
+    let dao = Dao::two_factors().await?;
+    for (first, second, balance) in [("key", "identity", 15), ("identity", "key", 20)] {
+        let id = dao.start_as(first, Dao::transfer(5)).await?;
+        assert_eq!(dao.status(id).await?, "InProgress");
+        dao.approve(&[second], id).await?;
+        assert_eq!(dao.status(id).await?, "Approved");
+        assert_eq!(dao.shop_balance().await?, balance);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_two_factors_key_lost() -> TestResult {
+    let dao = Dao::two_factors().await?;
+    create_named_account(&dao.ctx, "new-key", 10).await?;
+    let ids = dao.replace("identity", "key", "new-key").await?;
+    for id in &ids {
+        // Whoever has the old key can not stop it
+        let result = dao.act("key", *id, "VoteReject").await;
+        assert_error(result, "ERR_PERMISSION_DENIED");
+    }
+    wait().await;
+    for id in ids {
+        dao.act("identity", id, "Finalize").await?;
+        assert_eq!(dao.status(id).await?, "Approved");
+    }
+    let id = dao.start_as("new-key", Dao::transfer(5)).await?;
+    assert_error(dao.approve(&["key"], id).await, "ERR_PERMISSION_DENIED");
+    dao.approve(&["identity"], id).await?;
+    assert_eq!(dao.shop_balance().await?, 15);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_two_factors_key_stolen() -> TestResult {
+    let dao = Dao::two_factors().await?;
+    create_named_account(&dao.ctx, "thief", 10).await?;
+    let payment = dao.start_as("key", Dao::transfer(5)).await?;
+    let mut changes = dao.replace("key", "identity", "thief").await?;
+    let remove_script = dao.call_self("remove_policy_script", json!({}));
+    changes.push(dao.start_as("key", remove_script).await?);
+    for id in &changes {
+        dao.act("identity", *id, "VoteReject").await?;
+        assert_eq!(dao.status(*id).await?, "Rejected");
+    }
+    wait().await;
+    for id in changes.into_iter().chain([payment]) {
+        assert_error(dao.act("key", id, "Finalize").await, "ERR_PROPOSAL_NOT");
+    }
+    assert_eq!(dao.shop_balance().await?, 10);
+    let script: Value = dao.view("get_policy_script", json!({})).await?;
+    assert_eq!(script["script"], TWO_FACTORS);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_two_factors_identity_gone() -> TestResult {
+    let dao = Dao::two_factors().await?;
+    create_named_account(&dao.ctx, "new-identity", 10).await?;
+    let ids = dao.replace("key", "identity", "new-identity").await?;
+    wait().await;
+    for id in ids {
+        dao.act("key", id, "Finalize").await?;
+        assert_eq!(dao.status(id).await?, "Approved");
+    }
+    let id = dao.start_as("key", Dao::transfer(5)).await?;
+    assert_eq!(dao.status(id).await?, "InProgress");
+    dao.approve(&["new-identity"], id).await?;
+    assert_eq!(dao.shop_balance().await?, 15);
+    // The new one is also the guardian
+    let id = dao
+        .start_as("key", dao.call_self("remove_policy_script", json!({})))
+        .await?;
+    dao.act("new-identity", id, "VoteReject").await?;
+    assert_eq!(dao.status(id).await?, "Rejected");
+    Ok(())
+}
+
+/// Nobody else can do anything, also not with what was started before
+#[tokio::test]
+async fn test_two_factors_both_lost() -> TestResult {
+    let dao = Dao::two_factors().await?;
+    let payment = dao.start_as("key", Dao::transfer(5)).await?;
+    let member = json!({"AddMemberToRole": {"member_id": "shop.sandbox", "role": "key"}});
+    let change = dao.start_as("key", member.clone()).await?;
+    wait().await;
+    let args = json!({"proposal": {"description": "test", "kind": member}});
+    let result = dao
+        .contract
+        .call_function("add_proposal", args)
+        .transaction()
+        .deposit(NearToken::from_near(1))
+        .with_signer(account("shop"), dao.ctx.signer.clone())
+        .send_to(&dao.ctx.sandbox_network)
+        .await?
+        .into_result()
+        .map_err(|e| format!("{e:?}"));
+    assert_error(result, "ERR_PERMISSION_DENIED");
+    for id in [payment, change] {
+        for action in ["VoteApprove", "Finalize"] {
+            let result = dao.act("shop", id, action).await;
+            assert_error(result, "ERR_PERMISSION_DENIED");
+        }
+        assert_eq!(dao.status(id).await?, "InProgress");
+    }
+    assert_eq!(dao.shop_balance().await?, 9);
     Ok(())
 }

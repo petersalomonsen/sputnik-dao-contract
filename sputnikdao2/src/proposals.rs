@@ -466,7 +466,11 @@ impl Contract {
                         .on_proposal_callback(proposal_id),
                 )
                 .into(),
-            PromiseOrValue::Value(()) => self.internal_return_bonds(policy, proposal).into(),
+            PromiseOrValue::Value(()) => {
+                #[cfg(feature = "policy-script")]
+                crate::policy_script::forget_passed_time(proposal_id);
+                self.internal_return_bonds(policy, proposal).into()
+            }
         }
     }
 
@@ -631,6 +635,8 @@ impl Contract {
             Action::AddProposal => env::panic_str("ERR_WRONG_ACTION"),
             Action::RemoveProposal => {
                 self.proposals.remove(&id);
+                #[cfg(feature = "policy-script")]
+                crate::policy_script::forget_passed_time(id);
                 false
             }
             Action::VoteApprove | Action::VoteReject | Action::VoteRemove => {
@@ -638,6 +644,8 @@ impl Contract {
                     matches!(proposal.status, ProposalStatus::InProgress),
                     "ERR_PROPOSAL_NOT_READY_FOR_VOTE"
                 );
+                #[cfg(feature = "policy-script")]
+                self.forget_lapsed_passed_time(&policy, &proposal, id);
                 proposal.update_votes(
                     &sender_id,
                     &roles,
@@ -689,6 +697,11 @@ impl Contract {
                         self.internal_reject_proposal(&policy, &proposal, true)
                             .detach();
                     }
+                    // A policy script can reject also when nobody votes
+                    ProposalStatus::Rejected if cfg!(feature = "policy-script") => {
+                        self.internal_reject_proposal(&policy, &proposal, true)
+                            .detach();
+                    }
                     _ => {
                         env::panic_str("ERR_PROPOSAL_NOT_EXPIRED_OR_FAILED");
                     }
@@ -697,6 +710,15 @@ impl Contract {
             }
             Action::MoveToHub => false,
         };
+
+        // Approved proposals are not finished until they have been executed
+        #[cfg(feature = "policy-script")]
+        if matches!(
+            proposal.status,
+            ProposalStatus::Rejected | ProposalStatus::Removed | ProposalStatus::Expired
+        ) {
+            crate::policy_script::forget_passed_time(id);
+        }
 
         if update {
             self.proposals
@@ -724,6 +746,8 @@ impl Contract {
             "ERR_UNEXPECTED_CALLBACK_PROMISES"
         );
         let result = if utils::is_promise_success() {
+            #[cfg(feature = "policy-script")]
+            crate::policy_script::forget_passed_time(proposal_id);
             self.internal_callback_proposal_success(&mut proposal)
         } else {
             self.internal_callback_proposal_fail(&mut proposal)
