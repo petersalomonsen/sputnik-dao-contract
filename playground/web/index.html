@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Two locks</title>
+<meta name="viewport" content="width=device-width">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="band">
+  <h1>Two locks</h1>
+  <p>Protect an account, rob it, and get it back. Every move is a real transaction on a network on your own computer.</p>
+  <nav id="levels" aria-label="Levels"></nav>
+</header>
+
+<svg id="scene" viewBox="-260 82 1720 290" preserveAspectRatio="xMidYMax slice" role="img" aria-label="A bank vault with two locks, between its owner and a shop">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="var(--sky)"/><stop offset="1" stop-color="var(--sky2)"/></linearGradient>
+    <linearGradient id="door" x2="1" y2="1"><stop stop-color="var(--door)"/><stop offset="1" stop-color="var(--door2)"/></linearGradient>
+  </defs>
+  <rect x="-260" width="1720" height="400" fill="url(#sky)"/>
+  <circle cx="815" cy="128" r="34" fill="var(--sun)"/>
+  <g transform="translate(-260) scale(1.434 1)"><path d="M0 250Q150 165 330 232T690 205T1010 225T1200 190V400H0Z" fill="var(--hill)"/>
+  <path d="M0 292Q260 232 560 280T1200 258V400H0Z" fill="var(--hill2)"/></g>
+  <rect x="-260" y="340" width="1720" height="60" fill="var(--road)"/>
+
+  <g id="owner"><!-- the owner, with a key -->
+    <ellipse cx="270" cy="352" rx="52" ry="8" fill="#0003"/>
+    <path d="M238 350V262q0-34 32-34t32 34v88z" fill="var(--coral)"/><path d="M270 228q32 0 32 34v88h-20z" fill="#0002"/>
+    <circle cx="270" cy="200" r="28" fill="#c98a63"/><path d="M241 200q-2-36 30-36t28 34q-26 2-34-16-6 14-24 18z" fill="#3b2430"/>
+    <circle cx="263" cy="204" r="3" fill="#2a1a22"/><circle cx="282" cy="204" r="3" fill="#2a1a22"/>
+    <path d="M299 268l34 10" stroke="var(--coral)" stroke-width="15" stroke-linecap="round"/>
+    <g id="handkey" fill="none" stroke="var(--sun)" stroke-width="7"><circle cx="348" cy="272" r="10"/><path d="M357 275l36 11m-9-3l-4 11m-8-15l-4 10"/></g>
+  </g>
+  <g id="thief">
+    <ellipse cx="270" cy="352" rx="52" ry="8" fill="#0003"/>
+    <path d="M236 350V264q0-36 34-36t34 36v86z" fill="#38324a"/>
+    <path d="M236 270h68v18h-68zM236 306h68v18h-68z" fill="#e9e4f2"/><path d="M270 228q34 0 34 36v86h-20z" fill="#0003"/>
+    <circle cx="270" cy="200" r="28" fill="#e2b08c"/><path d="M240 193q2-32 30-32t30 32z" fill="#38324a"/>
+    <path d="M241 196h58v15h-58z" fill="#1f1a2c"/><circle cx="262" cy="203" r="4" fill="#fff"/><circle cx="283" cy="203" r="4" fill="#fff"/>
+    <path d="M301 270l32 8" stroke="#38324a" stroke-width="15" stroke-linecap="round"/>
+    <g fill="none" stroke="var(--sun)" stroke-width="7"><circle cx="348" cy="272" r="10"/><path d="M357 275l36 11m-9-3l-4 11m-8-15l-4 10"/></g>
+  </g>
+
+  <g><!-- the vault -->
+    <ellipse cx="605" cy="354" rx="180" ry="10" fill="#0003"/>
+    <rect x="450" y="92" width="300" height="250" rx="22" fill="var(--safe)"/><path d="M715 92h13q22 0 22 22v206q0 22-22 22h-13z" fill="#0002"/>
+    <rect x="474" y="116" width="230" height="202" rx="12" fill="url(#door)" stroke="#0002" stroke-width="4"/>
+    <path d="M480 340h34v14h-34zM686 340h34v14h-34z" fill="#0005"/>
+    <text id="sum" x="589" y="162" text-anchor="middle">100 NEAR</text>
+    <g id="lock-key"><circle cx="534" cy="222" r="38"/><path d="M534 206a10 10 0 0 1 6 18l4 18h-20l4-18a10 10 0 0 1 6-18z"/></g>
+    <g id="lock-identity"><circle cx="644" cy="222" r="38"/><path d="M644 202a11 11 0 1 1-.1 0zM622 243q2-17 22-17t22 17z"/></g>
+    <text class="tag" x="534" y="287" text-anchor="middle">Key</text><text class="tag" x="644" y="287" text-anchor="middle">Identity</text>
+  </g>
+
+  <g><!-- the shop -->
+    <rect x="885" y="176" width="220" height="166" fill="var(--shop)"/><path d="M1075 176h30v166h-30z" fill="#0002"/>
+    <rect x="905" y="238" width="104" height="62" fill="var(--glass)"/><path d="M905 300l62-62h20l-62 62z" fill="#fff5"/>
+    <rect x="1026" y="238" width="46" height="104" fill="var(--safe)"/>
+    <path d="M872 176h246l14 40H858z" fill="var(--coral)"/><path d="M911 176h41l-4 40h-45zM993 176h41l9 40h-45zM1076 176h42l14 40h-45z" fill="#fff"/>
+    <text id="till" x="995" y="154" text-anchor="middle">Shop: 0 NEAR</text>
+  </g>
+  <g id="coin"><circle cx="600" cy="225" r="24" fill="var(--sun)" stroke="#0003" stroke-width="4"/><path d="M591 236v-22l18 22v-22" fill="none" stroke="#5a4200" stroke-width="5"/></g>
+</svg>
+
+<main class="band">
+  <section id="mission"></section>
+  <section id="proposals"></section>
+</main>
+
+<section id="more" class="band">
+  <div><h2>What happened on the chain</h2><ol id="log"></ol></div>
+  <div><h2>The rules of this account</h2><div id="rules"></div></div>
+</section>
+<div id="status" role="status"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
