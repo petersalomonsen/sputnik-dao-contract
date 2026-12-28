@@ -5,6 +5,8 @@ use near_sdk::json_types::{Base58CryptoHash, U64};
 use near_sdk::serde_json::json;
 use near_sdk::{Gas, GasWeight, PromiseResult};
 
+#[cfg(feature = "policy-script")]
+use crate::policy_script::{approved_upgrade, clear_approved_upgrade};
 use crate::proposals::VersionedProposal;
 use crate::*;
 
@@ -133,10 +135,11 @@ pub fn update() {
 
     let factory_info = internal_get_factory_info();
     let current_id = env::current_account_id();
+    let may_update = env::predecessor_account_id() == current_id
+        || (env::predecessor_account_id() == factory_info.factory_id && factory_info.auto_update);
+    let approved_hash = approved_upgrade();
     assert!(
-        env::predecessor_account_id() == current_id
-            || (env::predecessor_account_id() == factory_info.factory_id
-                && factory_info.auto_update),
+        may_update || approved_hash.is_some(),
         "{}",
         ERR_MUST_BE_SELF_OR_FACTORY
     );
@@ -157,14 +160,29 @@ pub fn update() {
     };
     let new_contract_code_hash = env::sha256_array(&new_contract_code);
 
+    // The code that this DAO approved with a proposal, and asked the factory for
+    let is_approved = approved_hash == Some(new_contract_code_hash);
+    assert!(may_update || is_approved, "{}", ERR_MUST_BE_SELF_OR_FACTORY);
+    if is_approved {
+        clear_approved_upgrade();
+    }
+
     // --- Auto-update proposal gate ---
     // When the factory triggers an auto-update (not a self-callback), enforce a 2-week
     // proposal delay before the code is actually deployed, unless the contract state is broken.
-    let is_auto_update = !is_callback && env::predecessor_account_id() == factory_info.factory_id;
+    let is_auto_update =
+        !is_callback && !is_approved && env::predecessor_account_id() == factory_info.factory_id;
 
     let contract: Option<Contract> = env::state_read();
 
     if let (Some(mut contract), true) = (contract, is_auto_update) {
+        // The factory needs no votes, so this would be a way around the policy script
+        #[cfg(feature = "policy-script")]
+        assert!(
+            crate::policy_script::read_policy_script().is_none(),
+            "ERR_NO_AUTO_UPDATE_WITH_POLICY_SCRIPT"
+        );
+
         // Scan the last 5 proposals for a matching InProgress UpgradeSelf proposal.
         let last_id = contract.last_proposal_id;
         let start_id = last_id.saturating_sub(5);
@@ -242,7 +260,18 @@ pub fn update() {
     env::promise_return(promise_id);
 }
 
+#[cfg(not(feature = "policy-script"))]
+fn approved_upgrade() -> Option<CryptoHash> {
+    None
+}
+
+#[cfg(not(feature = "policy-script"))]
+fn clear_approved_upgrade() {}
+
 pub(crate) fn upgrade_using_factory(code_hash: &Base58CryptoHash) {
+    #[cfg(feature = "policy-script")]
+    crate::policy_script::approve_upgrade((*code_hash).into());
+
     let factory_account_id = get_default_factory_id();
     // Create a promise toward the factory.
     let promise_id = env::promise_batch_create(&factory_account_id);

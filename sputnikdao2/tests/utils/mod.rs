@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 // std::cell::OnceCell is not Sync and cannot be placed in a static; std::sync::OnceLock is its
 // thread-safe counterpart and is the correct choice for lazy-initialised statics in async tests.
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use near_contract_standards::fungible_token::Balance;
 use near_sandbox::{
@@ -28,17 +28,34 @@ use sputnikdao2::{
 // ---------------------------------------------------------------------------
 
 static DAO_WASM: OnceLock<Vec<u8>> = OnceLock::new();
+static DAO_WITHOUT_SCRIPTS_WASM: OnceLock<Vec<u8>> = OnceLock::new();
 static FACTORY_WASM: OnceLock<Vec<u8>> = OnceLock::new();
 static TEST_TOKEN_WASM: OnceLock<Vec<u8>> = OnceLock::new();
 static STAKING_WASM: OnceLock<Vec<u8>> = OnceLock::new();
 
+/// Both ways of building the DAO write to the same file
+static DAO_BUILD: Mutex<()> = Mutex::new(());
+
+fn build_dao(features: Option<String>) -> Vec<u8> {
+    let _one_at_a_time = DAO_BUILD.lock().unwrap();
+    let wasm_path = cargo_near_build::build_with_cli(cargo_near_build::BuildOpts {
+        features,
+        ..Default::default()
+    })
+    .expect("Failed to build sputnikdao2");
+    std::fs::read(&wasm_path).expect("Failed to read sputnikdao2.wasm")
+}
+
 /// Build sputnikdao2 (the current package) and return its WASM bytes.
 pub fn dao_wasm_bytes() -> &'static [u8] {
     DAO_WASM.get_or_init(|| {
-        let wasm_path = cargo_near_build::build_with_cli(Default::default())
-            .expect("Failed to build sputnikdao2");
-        std::fs::read(&wasm_path).expect("Failed to read sputnikdao2.wasm")
+        build_dao(cfg!(feature = "policy-script").then(|| "policy-script".to_string()))
     })
+}
+
+/// Build sputnikdao2 without policy scripts, which is how it is by default.
+pub fn dao_without_scripts_wasm_bytes() -> &'static [u8] {
+    DAO_WITHOUT_SCRIPTS_WASM.get_or_init(|| build_dao(None))
 }
 
 /// Build sputnikdao-factory2 and return its WASM bytes.
@@ -111,6 +128,24 @@ pub struct TestContext {
     pub root: AccountId,
 }
 
+/// The sandbox answers before a new account is in a final block, which is where near-api looks up
+/// the nonce of a transaction. Without waiting, using the account right away can fail.
+pub async fn wait_for_account(network: &near_api::NetworkConfig, account_id: &AccountId) {
+    for _ in 0..100 {
+        if near_api::Account(account_id.clone())
+            .view()
+            .at(near_api::types::Reference::Final)
+            .fetch_from(network)
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("{account_id} was not created in time");
+}
+
 pub async fn setup_factory() -> Result<(TestContext, Contract), Box<dyn std::error::Error>> {
     let sandbox = near_sandbox::Sandbox::start_sandbox_with_version("2.15.3").await?;
     let sandbox_network =
@@ -118,9 +153,10 @@ pub async fn setup_factory() -> Result<(TestContext, Contract), Box<dyn std::err
 
     sandbox
         .import_account(RPCEndpoint::mainnet().url, factory_account())
-        .initial_balance(NearToken::from_near(100))
+        .initial_balance(NearToken::from_near(300))
         .send()
         .await?;
+    wait_for_account(&sandbox_network, &factory_account()).await;
 
     let signer = Signer::from_secret_key(DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY.parse()?)?;
 
@@ -141,7 +177,12 @@ pub async fn setup_factory() -> Result<(TestContext, Contract), Box<dyn std::err
         .call_function_raw("store", dao_wasm_bytes().to_vec())
         .transaction()
         .max_gas()
-        .deposit(NearToken::from_near(50))
+        // The factory requires 11 NEAR per 100 kB
+        .deposit(NearToken::from_near(if cfg!(feature = "policy-script") {
+            120
+        } else {
+            50
+        }))
         .with_signer(factory_account(), signer.clone())
         .send_to(&sandbox_network)
         .await?
@@ -194,6 +235,7 @@ pub async fn setup_dao_with_params(
         .initial_balance(NearToken::from_near(200))
         .send()
         .await?;
+    wait_for_account(&sandbox_network, &dao_account_id).await;
 
     let config = Config {
         name: "test".to_string(),
@@ -234,6 +276,7 @@ pub async fn setup_test_token(ctx: &TestContext) -> testresult::TestResult<Contr
         .initial_balance(NearToken::from_near(200))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &test_token_account_id).await;
 
     near_api::Contract::deploy(test_token_account_id.clone())
         .use_code(test_token_wasm_bytes().to_vec())
@@ -258,6 +301,7 @@ pub async fn setup_staking(
         .initial_balance(NearToken::from_near(100))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &staking_account_id).await;
 
     near_api::Contract::deploy(staking_account_id.clone())
         .use_code(staking_wasm_bytes().to_vec())
@@ -431,6 +475,7 @@ pub async fn create_named_account(
         .initial_balance(NearToken::from_near(near_balance as u128))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &account_id).await;
     Ok(account_id)
 }
 
@@ -660,6 +705,7 @@ pub async fn deploy_dao_no_init() -> testresult::TestResult<(TestContext, Contra
         .initial_balance(NearToken::from_near(200))
         .send()
         .await?;
+    wait_for_account(&sandbox_network, &dao_account_id).await;
 
     near_api::Contract::deploy(dao_account_id.clone())
         .use_code(dao_wasm_bytes().to_vec())

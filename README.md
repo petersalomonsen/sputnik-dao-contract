@@ -13,6 +13,7 @@
 | [Bounties](#bounties)                         | Add and configure bounties.                                           |
 | [Blob Storage](#blob-storage)                 | Store large data blobs and content and index them by the data's hash. |
 | [Upgradability](#upgradability)               | Upgrade the DAO to different contract code versions.                  |
+| [Verification](#verifying-a-deployed-contract) | Check that a deployed contract was built from this source code.       |
 
 ---
 
@@ -584,3 +585,36 @@ There are two major ways to upgrade the DAO:
  - Upgrade from the factory - factory stores new contract and then, if allowed, it upgrades the DAO by calling `upgrade(code)`.
 
 DAOs can explicitly vote to disable factory auto upgrades and can pull the upgrade themselves from the factory.
+
+---
+
+## Verifying a deployed contract
+
+> Anyone can check that a contract on chain was built from the source code in this repository, without trusting whoever deployed it.
+
+A contract built with `cargo near build reproducible-wasm` contains the repository, the commit, the Docker image and the build command it was made with. To see them, replace `CONTRACT_ACCOUNT` with the account of the contract:
+
+```bash
+near contract call-function as-read-only CONTRACT_ACCOUNT contract_source_metadata json-args '{}' network-config mainnet now
+```
+
+Check that the repository and commit in `source_code_snapshot` are ones you trust: the next step only shows that the contract matches that source, not that the source is safe.
+
+Then build it again on your own computer and compare. This needs [NEAR CLI](https://github.com/near/near-cli-rs), a running Docker, and an internet connection:
+
+```bash
+near contract verify deployed-at CONTRACT_ACCOUNT network-config mainnet now
+```
+
+The command fetches the source from GitHub, builds it in the Docker image, and tells you whether the result is the same as the code on chain. With the `policy-script` feature, the build also downloads Emscripten and the QuickJS source and checks them against fixed checksums.
+
+A Linux computer with an Intel or AMD processor is the easiest place to run this. On a Mac with an Apple processor:
+
+- Docker has to emulate an Intel processor, so the build takes longer.
+- Colima only shares your home folder with Docker by default, and the command builds in the system's temporary folder. Point it to a folder in your home folder instead:
+
+  ```bash
+  mkdir -p "$HOME/near-verify" && TMPDIR="$HOME/near-verify" near contract verify deployed-at CONTRACT_ACCOUNT network-config mainnet now
+  ```
+
+- With Colima, the build can stop with `Permission denied` when it writes a file to the shared folder. That says nothing about the contract: run the command again. Only a message that the code does "not match" means that the contract differs from the source.

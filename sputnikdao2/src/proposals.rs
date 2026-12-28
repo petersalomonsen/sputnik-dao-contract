@@ -40,7 +40,7 @@ pub enum ProposalStatus {
 #[cfg_attr(not(target_arch = "wasm32"), derive(Debug))]
 #[serde(deny_unknown_fields)]
 pub struct ActionCall {
-    method_name: String,
+    pub(crate) method_name: String,
     args: Base64VecU8,
     deposit: NearToken,
     gas: Gas,
@@ -466,7 +466,11 @@ impl Contract {
                         .on_proposal_callback(proposal_id),
                 )
                 .into(),
-            PromiseOrValue::Value(()) => self.internal_return_bonds(policy, proposal).into(),
+            PromiseOrValue::Value(()) => {
+                #[cfg(feature = "policy-script")]
+                crate::policy_script::forget_passed_time(proposal_id);
+                self.internal_return_bonds(policy, proposal).into()
+            }
         }
     }
 
@@ -517,6 +521,18 @@ impl Contract {
             } => self.internal_execute_bounty_payout(*bounty_id, receiver_id, false),
             _ => PromiseOrValue::Value(()),
         }
+    }
+
+    /// Status of the proposal by the votes.
+    #[cfg(not(feature = "policy-script"))]
+    fn internal_proposal_status(
+        &self,
+        policy: &Policy,
+        proposal: &Proposal,
+        _proposal_id: u64,
+        roles: Vec<String>,
+    ) -> ProposalStatus {
+        policy.proposal_status(proposal, roles, self.total_delegation_amount)
     }
 
     pub(crate) fn internal_user_info(&self) -> UserInfo {
@@ -619,6 +635,8 @@ impl Contract {
             Action::AddProposal => env::panic_str("ERR_WRONG_ACTION"),
             Action::RemoveProposal => {
                 self.proposals.remove(&id);
+                #[cfg(feature = "policy-script")]
+                crate::policy_script::forget_passed_time(id);
                 false
             }
             Action::VoteApprove | Action::VoteReject | Action::VoteRemove => {
@@ -626,6 +644,8 @@ impl Contract {
                     matches!(proposal.status, ProposalStatus::InProgress),
                     "ERR_PROPOSAL_NOT_READY_FOR_VOTE"
                 );
+                #[cfg(feature = "policy-script")]
+                self.forget_lapsed_passed_time(&policy, &proposal, id);
                 proposal.update_votes(
                     &sender_id,
                     &roles,
@@ -635,8 +655,7 @@ impl Contract {
                 );
 
                 // Updates proposal status with new votes using the policy.
-                proposal.status =
-                    policy.proposal_status(&proposal, roles, self.total_delegation_amount);
+                proposal.status = self.internal_proposal_status(&policy, &proposal, id, roles);
                 if proposal.status == ProposalStatus::Approved {
                     self.internal_execute_proposal(&policy, &proposal, id)
                         .detach();
@@ -663,10 +682,11 @@ impl Contract {
             //  - if the number of votes in the group has changed (new members has been added) -
             //      the proposal can loose it's approved state. In this case new proposal needs to be made, this one can only expire.
             Action::Finalize => {
-                proposal.status = policy.proposal_status(
+                proposal.status = self.internal_proposal_status(
+                    &policy,
                     &proposal,
+                    id,
                     policy.roles.iter().map(|r| r.name.clone()).collect(),
-                    self.total_delegation_amount,
                 );
                 match proposal.status {
                     ProposalStatus::Approved => {
@@ -674,6 +694,11 @@ impl Contract {
                             .detach();
                     }
                     ProposalStatus::Expired => {
+                        self.internal_reject_proposal(&policy, &proposal, true)
+                            .detach();
+                    }
+                    // A policy script can reject also when nobody votes
+                    ProposalStatus::Rejected if cfg!(feature = "policy-script") => {
                         self.internal_reject_proposal(&policy, &proposal, true)
                             .detach();
                     }
@@ -685,6 +710,15 @@ impl Contract {
             }
             Action::MoveToHub => false,
         };
+
+        // Approved proposals are not finished until they have been executed
+        #[cfg(feature = "policy-script")]
+        if matches!(
+            proposal.status,
+            ProposalStatus::Rejected | ProposalStatus::Removed | ProposalStatus::Expired
+        ) {
+            crate::policy_script::forget_passed_time(id);
+        }
 
         if update {
             self.proposals
@@ -712,6 +746,8 @@ impl Contract {
             "ERR_UNEXPECTED_CALLBACK_PROMISES"
         );
         let result = if utils::is_promise_success() {
+            #[cfg(feature = "policy-script")]
+            crate::policy_script::forget_passed_time(proposal_id);
             self.internal_callback_proposal_success(&mut proposal)
         } else {
             self.internal_callback_proposal_fail(&mut proposal)

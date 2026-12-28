@@ -28,6 +28,8 @@ mod bounties;
 mod delegation;
 mod ext_fungible_token;
 mod policy;
+#[cfg(feature = "policy-script")]
+mod policy_script;
 pub mod proposals;
 mod types;
 mod upgrade;

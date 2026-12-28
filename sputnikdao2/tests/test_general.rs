@@ -98,16 +98,19 @@ async fn test_multi_council() -> testresult::TestResult {
         .initial_balance(NearToken::from_near(1000))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &user(1)).await;
     ctx.sandbox
         .create_account(user(2))
         .initial_balance(NearToken::from_near(1000))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &user(2)).await;
     ctx.sandbox
         .create_account(user(3))
         .initial_balance(NearToken::from_near(1000))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &user(3)).await;
 
     let new_policy = Policy {
         roles: vec![
@@ -208,11 +211,13 @@ async fn test_bounty_workflow() -> testresult::TestResult {
         .initial_balance(NearToken::from_near(1000))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &user(1)).await;
     ctx.sandbox
         .create_account(user(2))
         .initial_balance(NearToken::from_near(1000))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &user(2)).await;
 
     let proposal_id: u64 = add_bounty_proposal(&ctx, &dao)
         .await
@@ -514,11 +519,13 @@ async fn test_create_dao_and_use_token() -> testresult::TestResult {
         .initial_balance(NearToken::from_near(1000))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &user(2)).await;
     ctx.sandbox
         .create_account(user(3))
         .initial_balance(NearToken::from_near(1000))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &user(3)).await;
 
     let test_token = setup_test_token(&ctx).await?;
     let staking = setup_staking(&ctx, &test_token.0, &dao.0).await?;
@@ -852,11 +859,13 @@ async fn test_payment_failures() -> testresult::TestResult {
         .initial_balance(NearToken::from_near(1000))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &user(1)).await;
     ctx.sandbox
         .create_account(user(2))
         .initial_balance(NearToken::from_near(1000))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &user(2)).await;
 
     // Add user1
 

@@ -99,10 +99,16 @@ async fn test_upgrade_using_factory() -> testresult::TestResult {
             }),
         )
         .transaction()
+        // The factory passes the code of the contract along, which takes more gas if it is large
+        .max_gas()
         .with_signer(root.clone(), ctx.signer)
         .send_to(&ctx.sandbox_network)
         .await?
         .into_result()?;
+    println!(
+        "upgrade through factory: {}",
+        act_proposal_result.total_gas_burnt
+    );
     assert_eq!(
         0,
         act_proposal_result.failures().len(),
@@ -124,6 +130,7 @@ async fn test_upgrade_other() -> testresult::TestResult {
         .initial_balance(NearToken::from_near(2000))
         .send()
         .await?;
+    wait_for_account(&ctx.sandbox_network, &ref_account).await;
 
     near_api::Contract::deploy(ref_account.clone())
         .use_code(OTHER_WASM_BYTES.to_vec())
