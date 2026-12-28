@@ -287,9 +287,12 @@ async fn test_small_and_large_transfers() -> TestResult {
 #[tokio::test]
 async fn test_broken_script_can_be_replaced() -> TestResult {
     let dao = Dao::new().await?;
-    // Scripts that can not work are not accepted
-    for script in ["function policy( {", "const a = 1;"] {
-        let args = json!({"script": script});
+    // Scripts that can not work are not accepted, and neither is a wait of more than ten years
+    for args in [
+        json!({"script": "function policy( {"}),
+        json!({"script": "const a = 1;"}),
+        json!({"script": SCRIPT, "change_delay_seconds": 10 * 365 * 24 * 60 * 60 + 1}),
+    ] {
         let id = dao
             .propose(dao.call_self("set_policy_script", args))
             .await?;

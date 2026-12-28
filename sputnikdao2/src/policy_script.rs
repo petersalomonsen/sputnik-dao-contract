@@ -22,8 +22,9 @@ const NS: u64 = 1_000_000_000;
 /// The factory answers within a few blocks. If that fails, there has to be a new proposal.
 const APPROVED_UPGRADE_PERIOD: u64 = 60 * 60 * NS;
 const DEFAULT_CHANGE_DELAY_SECONDS: u64 = 7 * 24 * 60 * 60;
-/// Ten years. So that a mistyped number can not leave a proposal open forever.
-const MAX_SCRIPT_DELAY_SECONDS: u64 = 10 * 365 * 24 * 60 * 60;
+/// Ten years. So that a mistyped number can not leave a proposal open forever, or make it impossible
+/// to change the members, the policy, the script or the contract.
+const MAX_DELAY_SECONDS: u64 = 10 * 365 * 24 * 60 * 60;
 
 #[derive(Clone)]
 #[near(serializers=[borsh, json])]
@@ -195,10 +196,8 @@ fn run_script(_script: &str, _function_name: &str, _input: &str) -> Result<Strin
 fn parse_answer(answer: &str) -> Result<Requirements, String> {
     let requirements: Requirements =
         near_sdk::serde_json::from_str(answer).map_err(|error| error.to_string())?;
-    if requirements.delay_seconds > MAX_SCRIPT_DELAY_SECONDS {
-        return Err(format!(
-            "delay_seconds is more than {MAX_SCRIPT_DELAY_SECONDS}"
-        ));
+    if requirements.delay_seconds > MAX_DELAY_SECONDS {
+        return Err(format!("delay_seconds is more than {MAX_DELAY_SECONDS}"));
     }
     Ok(requirements)
 }
@@ -347,6 +346,10 @@ impl Contract {
                 .or(current.map(|c| c.guardians))
                 .unwrap_or_default(),
         };
+        assert!(
+            new.change_delay_seconds <= MAX_DELAY_SECONDS,
+            "ERR_CHANGE_DELAY_TOO_LONG"
+        );
         let data = near_sdk::borsh::to_vec(&VersionedPolicyScript::V1(new)).unwrap();
         env::storage_write(SCRIPT_KEY, &data);
     }
