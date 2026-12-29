@@ -1,4 +1,4 @@
-import { Game, levels } from './game.js';
+import { Game, levels, unpack } from './game.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -10,6 +10,7 @@ function el(tag, props = {}, ...children) {
 }
 
 const WON = 'two-locks-won';
+const PLAYER = 'two-locks-player';
 const readWon = () => { try { return JSON.parse(localStorage.getItem(WON)) ?? []; } catch { return []; } };
 let won = readWon();
 let current = 0;
@@ -24,7 +25,7 @@ const nameOf = (account) => NAMES[game.nameOf(account)] ?? account;
 
 /** What a proposal does, from what is stored in the contract */
 function effect({ kind }) {
-    if (kind.Transfer) return `Pays ${Number(BigInt(kind.Transfer.amount) / 10n ** 24n)} NEAR to ${nameOf(kind.Transfer.receiver_id)}`;
+    if (kind.Transfer) return `Pays ${game.money(Number(BigInt(kind.Transfer.amount) / game.coin))} to ${nameOf(kind.Transfer.receiver_id)}`;
     if (kind.AddMemberToRole) return `Gives ${nameOf(kind.AddMemberToRole.member_id)} the role \u201c${kind.AddMemberToRole.role}\u201d`;
     if (kind.RemoveMemberFromRole) return `Takes the role \u201c${kind.RemoveMemberFromRole.role}\u201d from ${nameOf(kind.RemoveMemberFromRole.member_id)}`;
     const action = kind.FunctionCall?.actions[0];
@@ -38,6 +39,9 @@ function effect({ kind }) {
 
 function state(proposal) {
     if (proposal.status !== 'InProgress') return proposal.status === 'Approved' ? 'Done' : proposal.status;
+    if (proposal.readyAt && game.config.faucet) {
+        return `Approved, but can not be finished before ${new Date(proposal.readyAt * 1000).toLocaleTimeString()}`;
+    }
     if (proposal.readyAt) {
         const days = Math.ceil((proposal.readyAt - game.now) / 86400);
         return days > 0 ? `Approved, but has to wait ${days} more ${days === 1 ? 'day' : 'days'}` : 'The wait is over, ready to finish';
@@ -64,7 +68,7 @@ async function run(text, work) {
         if (outcome?.error) message = explain(outcome.error);
     } catch (error) {
         console.error(error);
-        message = `Something went wrong: ${error.message}. Is the playground still running?`;
+        message = `Something went wrong: ${error.message}. ${game.config.faucet ? 'Choose a level to start again.' : 'Is the playground still running?'}`;
     }
     busy = '';
     if (game.proposals && game.result === 'won' && !won.includes(current)) {
@@ -89,9 +93,9 @@ function choose(index) {
 
 function renderMission() {
     const level = levels[current];
-    const parts = [el('h2', { textContent: `${current + 1}. ${level.title}` }), el('p', { textContent: level.story })];
+    const parts = [el('h2', { textContent: `${current + 1}. ${level.title}` }), el('p', { textContent: game.fill(level.story) })];
     if (game.proposals) {
-        parts.push(el('ul', { className: 'steps' }, ...level.steps(game).map(({ text, done }) => el('li', { textContent: text, className: done ? 'done' : '' }))));
+        parts.push(el('ul', { className: 'steps' }, ...level.steps(game).map(({ text, done }) => el('li', { textContent: game.fill(text), className: done ? 'done' : '' }))));
         const { result } = game;
         if (result !== 'playing') {
             const next = levels[current + 1];
@@ -103,11 +107,12 @@ function renderMission() {
                     button('Play again', () => choose(current), result === 'lost'))));
         } else {
             parts.push(el('div', { className: 'row' },
-                ...level.ideas.map((idea) => button(idea.label, () => run('Proposing', async () => {
+                ...level.ideas.map((idea) => button(game.fill(idea.label), () => run('Proposing', async () => {
                     await game.propose(idea.who, idea.description, idea.kind(game));
                     await game.refresh();
                 }), true)),
-                button('Let 90 days pass', () => run('90 days are passing', () => game.skip()))));
+                button(game.config.faucet ? `Wait ${game.waitText}` : `Let ${game.waitText} pass`,
+                    () => run('Time is passing', () => game.wait((text) => { busy = text; render(); })))));
         }
     }
     $('mission').replaceChildren(...parts);
@@ -164,8 +169,8 @@ function render() {
         $(`lock-${who}`).setAttribute('class', vote === 'Approve' ? 'open' : vote ? 'no' : '');
     }
     const { dao = 100, shop = 0, thief = 0 } = list ? game.balances : {};
-    $('sum').textContent = `${dao} NEAR`;
-    $('till').textContent = `Shop: ${shop} NEAR`;
+    $('sum').textContent = game.money(dao);
+    $('till').textContent = `Shop: ${game.money(shop)}`;
     const classes = [current > 0 ? 'thief' : ''];
     if (shop > shown.shop) classes.push('toshop');
     if (thief > shown.thief) classes.push('tothief');
@@ -175,13 +180,17 @@ function render() {
     renderRules();
 }
 
+/** Testnet has a public explorer, where everything can be looked up */
+const onExplorer = (kind, id) => (game.config.explorer
+    ? el('a', { href: `${game.config.explorer}/${kind}/${id}`, target: '_blank', rel: 'noopener', textContent: id }) : id);
+
 const DOES = { Propose: 'proposed', VoteApprove: 'approved', VoteReject: 'rejected', Finalize: 'tried to finish' };
 
 function renderLog() {
     const start = game.firstProposal ?? 0;
     $('log').replaceChildren(...game.log.toReversed().map(({ who, what, id, hash, gas, error }) => el('li', { className: error ? 'no' : '' },
         `${capital(NAMES[who])} ${what === 'Finalize' && !error ? 'finished' : DOES[what]} proposal ${id - start + 1}${error ? `: ${error}` : ''}`,
-        el('small', { textContent: `${(gas / 1e12).toFixed(1)} Tgas, transaction ${hash}` }))));
+        el('small', {}, `${(gas / 1e12).toFixed(1)} Tgas, transaction `, onExplorer('txns', hash)))));
     if (!game.log.length) $('log').append(el('li', { textContent: 'Your transactions show up here.' }));
 }
 
@@ -191,7 +200,9 @@ function renderRules() {
         el('ul', {},
             el('li', { textContent: 'The key can propose, approve and finish, but not reject.' }),
             el('li', { textContent: 'The identity service can do everything, and is the guardian: it can stop changes of the rules.' }),
-            el('li', { textContent: 'Changes of members, script or contract wait for 90 days.' })),
+            el('li', { textContent: `Changes of members, script or contract wait for ${game.waitText}.` }),
+            game.config.faucet ? el('li', {}, 'This is the account: ', onExplorer('address', game.dao)) : null,
+            game.config.faucet ? el('li', { textContent: 'Your browser has a spare key to it, only for deleting it when you start again, so that the test tokens can be reused. A real account should not have one.' }) : null),
         el('details', {}, el('summary', { textContent: 'The policy script, as it is stored in the contract' }), el('pre', { textContent: game.script })));
 }
 
@@ -201,11 +212,15 @@ try {
         if (!response.ok) throw new Error(`could not load ${file}`);
         return response;
     };
-    const [config, wasm] = await Promise.all([
-        get('config.json').then((response) => response.json()),
-        get('dao.wasm').then((response) => response.arrayBuffer()),
-    ]);
-    game = await Game.connect(config, new Uint8Array(wasm));
+    const config = await (await get('config.json')).json();
+    const wasm = await unpack(await get(config.wasm ?? 'dao.wasm'));
+    // Only test tokens, so the keys can be kept in the browser
+    const store = config.faucet ? {
+        load: () => JSON.parse(localStorage.getItem(PLAYER)),
+        save: (player) => localStorage.setItem(PLAYER, JSON.stringify(player)),
+    } : undefined;
+    game = await Game.connect(config, new Uint8Array(wasm), store);
+    if (config.about) $('about').textContent = config.about;
     const next = levels.findIndex((_, index) => !won.includes(index));
     choose(Math.max(0, next));
 } catch (error) {

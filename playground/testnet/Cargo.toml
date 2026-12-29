@@ -1,0 +1,23 @@
+[package]
+name = "playground-web4"
+version = "0.1.0"
+edition = "2024"
+publish = false
+repository = "https://github.com/petersalomonsen/sputnik-dao-contract"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+near-sdk = "5.33"
+
+[profile.release]
+codegen-units = 1
+opt-level = "z"
+lto = true
+debug = false
+panic = "abort"
+overflow-checks = true
+
+# Not part of the workspace of the contracts, so that it does not affect how they are built
+[workspace]

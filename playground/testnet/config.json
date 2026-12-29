@@ -1,0 +1,11 @@
+{
+  "rpc": ["https://testnet-rpc.intea.rs", "https://near-testnet.drpc.org", "https://rpc.testnet.fastnear.com"],
+  "faucet": "https://helper.nearprotocol.com/account",
+  "explorer": "https://testnet.nearblocks.io",
+  "wasm": "dao.wasm.gz",
+  "waitSeconds": 60,
+  "waitText": "one minute",
+  "coin": "1000000000000000000000",
+  "coinName": "mNEAR",
+  "about": "Protect an account, rob it, and get it back. Every move is a real transaction on NEAR testnet, with test tokens that are worth nothing. Changes wait for one minute here, where a real account would wait for 90 days. 1 mNEAR is a thousandth of a NEAR."
+}

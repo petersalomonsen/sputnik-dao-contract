@@ -47,3 +47,4 @@ pre{overflow-x:auto;padding:12px;border-radius:12px;background:var(--bg);font-si
 summary{cursor:pointer;font-weight:600;padding:8px 0}
 @media(max-width:820px){main,#more{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){#coin{animation:none!important}}
+a { color: inherit; overflow-wrap: anywhere; }
